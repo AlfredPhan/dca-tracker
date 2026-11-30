@@ -1,4 +1,4 @@
-// Báo khi giá chạm mức Pivot (Classic, giống hệt tab Pivot trên web) các khung ngày, tuần, tháng, năm.
+// Báo khi giá chạm mức Pivot (Classic, giống hệt tab Pivot trên web) các khung ngày, tuần, tháng, quý, năm.
 // Mức được tính từ nến ngày Binance: nến tuần/tháng/năm = gộp các nến ngày trong kỳ (cùng H/L/C với nến Binance).
 // Vàng (XAU): hợp đồng XAUUSDT (Bybit), bỏ nến thứ Bảy/Chủ nhật cho khớp giờ Exness; khung năm dùng PAXG nếu XAUUSDT chưa đủ lịch sử.
 
@@ -11,7 +11,7 @@ const bybitK = (d) => {
   if (d.retCode !== 0) throw new Error('Bybit ' + d.retMsg);
   return d.result.list.map((k) => [+k[0], k[1], k[2], k[3], k[4]]).reverse();
 };
-export const FRAME_NAME = { d: 'Ngày', w: 'Tuần', m: 'Tháng', y: 'Năm' };
+export const FRAME_NAME = { d: 'Ngày', w: 'Tuần', m: 'Tháng', q: 'Quý', y: 'Năm' };
 const COOLDOWN = 6 * 3600e3; // cùng một mức không báo lại trong 6 giờ
 
 export function pivotLevels(H, L, C) {
@@ -27,6 +27,7 @@ export function prevPeriod(key, now) {
   if (key === 'd') return [today - DAY, today];
   if (key === 'w') { const s = today - ((d.getUTCDay() + 6) % 7) * DAY; return [s - 7 * DAY, s]; }
   if (key === 'm') return [Date.UTC(y, m - 1, 1), Date.UTC(y, m, 1)];
+  if (key === 'q') { const q = m - (m % 3); return [Date.UTC(y, q - 3, 1), Date.UTC(y, q, 1)]; }
   return [Date.UTC(y - 1, 0, 1), Date.UTC(y, 0, 1)];
 }
 
@@ -42,7 +43,7 @@ function aggregate(days, from, to) {
 export function computeLevels(days, now, { gold = false, yearDays = null } = {}) {
   const ds = gold ? days.filter(isWeekday) : days;
   const out = {};
-  for (const key of ['d', 'w', 'm', 'y']) {
+  for (const key of ['d', 'w', 'm', 'q', 'y']) {
     const [from, to] = prevPeriod(key, now);
     let base;
     if (key === 'd' && gold) {
@@ -136,7 +137,7 @@ export async function pivotCheck({ storage, getJson, host, coins, end, frames, n
       st.sent[key] = end;
       const name = c === 'XAU' ? '🥇 Vàng' : c;
       lines.push({
-        order: 'ymwd'.indexOf(h.frame),
+        order: 'yqmwd'.indexOf(h.frame),
         text: `${h.dir === 'down' ? '🔻' : '🔺'} <b>${name}</b> ${h.dir === 'down' ? 'giảm' : 'tăng'} chạm <b>${h.name} ${FRAME_NAME[h.frame]}</b> ${fmt(h.value)} · giá ${fmt(r.last)}`,
       });
     }

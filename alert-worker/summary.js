@@ -1,4 +1,4 @@
-// Tổng kết lệnh lớn theo nến Binance (ngày, tuần, tháng, năm), gửi lúc 7:00 sáng giờ VN khi nến đóng.
+// Tổng kết lệnh lớn theo nến Binance (ngày, tuần, tháng, quý, năm), gửi lúc 7:00 sáng giờ VN khi nến đóng.
 // Nến Binance mở/đóng lúc 00:00 UTC = 7:00 VN: nến ngày mỗi ngày, nến tuần sáng thứ Hai,
 // nến tháng sáng ngày 1, nến năm sáng 1/1.
 // Mỗi phút bot cộng dồn lệnh lớn đã quét vào bộ nhớ của Durable Object (key "day:YYYY-MM-DD" = ngày của nến).
@@ -29,7 +29,7 @@ export async function recordDay(storage, start, tally) {
   await storage.put(key, d);
 }
 
-// Các nến vừa đóng tại thời điểm end (phải đúng 00:00 UTC). Thứ tự gửi: ngày → tuần → tháng → năm.
+// Các nến vừa đóng tại thời điểm end (phải đúng 00:00 UTC). Thứ tự gửi: ngày → tuần → tháng → quý → năm.
 export function periodsEndingAt(end) {
   const t = new Date(end);
   if (t.getUTCHours() || t.getUTCMinutes()) return [];
@@ -48,6 +48,11 @@ export function periodsEndingAt(end) {
     const fm = new Date(f);
     list.push({ kind: 'tháng', icon: '📅', from: f, to: end, interval: '1M', limit: 1,
       title: `tháng ${String(fm.getUTCMonth() + 1).padStart(2, '0')}/${fm.getUTCFullYear()}`, range: `7h ${dm(f)} → 7h ${dm(end)}` });
+    if (m % 3 === 0) {
+      const fq = Date.UTC(y, m - 3, 1), qn = new Date(fq);
+      list.push({ kind: 'quý', icon: '📦', from: fq, to: end, interval: '1M', limit: 3,
+        title: `quý ${Math.floor(qn.getUTCMonth() / 3) + 1}/${qn.getUTCFullYear()}`, range: `7h ${dmy(fq)} → 7h ${dmy(end)}` });
+    }
     if (m === 0) {
       const fy = Date.UTC(y - 1, 0, 1);
       list.push({ kind: 'năm', icon: '🏆', from: fy, to: end, interval: '1M', limit: 12,

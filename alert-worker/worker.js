@@ -11,6 +11,7 @@ import { elliottCheck, elliottStatus } from './elliott.js';
 import { planCheck, planStatus } from './plan.js';
 import { btcBuyCheck, btcBuyStatus } from './btcbuy.js';
 import { mvrvCheck } from './mvrv.js';
+import { closeReports } from './report.js';
 
 // Binance chặn một số vùng của Cloudflare, nên thử lần lượt các host.
 const BINANCE_HOSTS = ['https://api-gcp.binance.com', 'https://api.binance.com', 'https://data-api.binance.vision'];
@@ -280,6 +281,14 @@ async function check(env, scheduledTime, storage) {
     } catch (e) { console.log('mvrv error:', e.message); }
   }
 
+  // 7:02 sáng: báo cáo đóng nến tuần/tháng/quý/năm của BTC (RSI, Celasor, MVRV, đường 200 tuần, chu kỳ, Pivot mới)
+  // và tin tín hiệu đáy Celasor khung ngày. REPORT = "0" để tắt.
+  if (env.REPORT !== '0') {
+    try {
+      for (const m of await closeReports({ getJson, host, end, site: SITE.replace('#whale', '#big') })) await sendTelegram(env, m);
+    } catch (e) { console.log('report error:', e.message); }
+  }
+
   // Nhắc trước 30 phút khi sắp có tin kinh tế mạnh của Mỹ (CPI, việc làm, Fed...).
   if (env.NEWS_REMIND !== '0') {
     try {
@@ -288,7 +297,7 @@ async function check(env, scheduledTime, storage) {
     } catch (e) { console.log('calendar error:', e.message); }
   }
 
-  // 7:00 sáng giờ VN: nến Binance đóng. Tổng kết nến ngày (mỗi ngày), tuần (thứ Hai), tháng (ngày 1), năm (1/1).
+  // 7:00 sáng giờ VN: nến Binance đóng. Tổng kết nến ngày (mỗi ngày), tuần (thứ Hai), tháng (ngày 1), quý (1/1, 1/4, 1/7, 1/10), năm (1/1).
   // % giá trong nến: lấy nến ngày 1 lần cho mỗi coin (đủ cho kỳ dài nhất), rồi tính giá mở/đóng của từng kỳ.
   const periods = periodsEndingAt(end);
   const dailyK = {};
