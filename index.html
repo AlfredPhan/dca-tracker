@@ -10,7 +10,7 @@
   <meta name="theme-color" content="#f5f6f8" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#181c22" media="(prefers-color-scheme: dark)">
   <title>Altcoin DCA Tracker</title>
-  <link rel="stylesheet" href="style.css?v=202611281100">
+  <link rel="stylesheet" href="style.css?v=202611300900">
 </head>
 <body>
   <header class="topbar">
@@ -272,7 +272,7 @@
       <p class="hint">Giá vàng trên web lấy từ hợp đồng XAUUSDT của Binance (bỏ thứ Bảy, Chủ nhật cho khớp giờ Exness), thường lệch vài USD so với Exness.
         Nhập giá XAUUSD bạn đang thấy trên Exness lúc này, web sẽ dịch tất cả các mức theo độ lệch đó.</p>
       <div class="row wrap">
-        <label>Giá XAUUSD trên Exness <input id="pvXauInput" type="number" inputmode="decimal" step="0.01" placeholder="VD: 3745.20"></label>
+        <label>Giá XAUUSD trên Exness <input id="pvXauInput" type="text" inputmode="decimal" autocomplete="off" step="0.01" placeholder="VD: 3745.20"></label>
         <button id="pvXauSet" class="primary">Căn chỉnh</button>
         <button id="pvXauReset" class="ghost" hidden>Bỏ căn chỉnh</button>
       </div>
@@ -323,8 +323,8 @@
           <label>Coin <input id="fCoin" list="coinList" placeholder="VD: SOL" required></label>
           <datalist id="coinList"></datalist>
           <div class="row">
-            <label>Giá (USDT) <input id="fPrice" type="number" inputmode="decimal" step="any" min="0" required></label>
-            <label id="amountLabel">Số vốn (USDT) <input id="fAmount" type="number" inputmode="decimal" step="any" min="0" required></label>
+            <label>Giá (USDT) <input id="fPrice" type="text" inputmode="decimal" autocomplete="off" step="any" min="0" required></label>
+            <label id="amountLabel">Số vốn (USDT) <input id="fAmount" type="text" inputmode="decimal" autocomplete="off" step="any" min="0" required></label>
           </div>
           <div class="row">
             <label>Ngày <input id="fDate" type="date"></label>
@@ -342,8 +342,8 @@
         <h2>Mô phỏng DCA</h2>
         <label>Coin <select id="sCoin"></select></label>
         <div class="row">
-          <label>Mua thêm (USDT) <input id="sAmount" type="number" inputmode="decimal" step="any" min="0"></label>
-          <label>Ở giá <input id="sPrice" type="number" inputmode="decimal" step="any" min="0"></label>
+          <label>Mua thêm (USDT) <input id="sAmount" type="text" inputmode="decimal" autocomplete="off" step="any" min="0"></label>
+          <label>Ở giá <input id="sPrice" type="text" inputmode="decimal" autocomplete="off" step="any" min="0"></label>
         </div>
         <div id="simResult" class="hint"></div>
         <h2 style="margin-top:1rem">Tỷ trọng</h2>
@@ -368,7 +368,7 @@
     <section class="card">
       <div class="row between wrap">
         <h2>🎯 Gợi ý vùng mua DCA <span class="muted small">(theo hỗ trợ Pivot)</span></h2>
-        <label class="inline">Vốn dự định mỗi coin (USDT) <input id="dcaBudget" type="number" inputmode="decimal" min="1" step="10" value="100"></label>
+        <label class="inline">Vốn dự định mỗi coin (USDT) <input id="dcaBudget" type="text" inputmode="decimal" autocomplete="off" min="1" step="10" value="100"></label>
       </div>
       <p class="hint" id="dcaFng"></p>
       <div id="dcaZones"><span class="muted small">Đang tải…</span></div>
@@ -389,13 +389,13 @@
   </main>
 
   <footer class="muted small">Dữ liệu chỉ lưu trên trình duyệt này. Nhớ bấm “Xuất” để sao lưu. Giá lấy từ Binance.</footer>
-  <script src="app.js?v=202611281100"></script>
-  <script src="whale.js?v=202611281100"></script>
-  <script src="gold.js?v=202611281100"></script>
-  <script src="pivot.js?v=202611281100"></script>
-  <script src="market.js?v=202611281100"></script>
-  <script src="overview.js?v=202611281100"></script>
-  <script src="bigplayers.js?v=202611281100"></script>
-  <script src="sync.js?v=202611281100"></script>
+  <script src="app.js?v=202611300900"></script>
+  <script src="whale.js?v=202611300900"></script>
+  <script src="gold.js?v=202611300900"></script>
+  <script src="pivot.js?v=202611300900"></script>
+  <script src="market.js?v=202611300900"></script>
+  <script src="overview.js?v=202611300900"></script>
+  <script src="bigplayers.js?v=202611300900"></script>
+  <script src="sync.js?v=202611300900"></script>
 </body>
 </html>

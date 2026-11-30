@@ -5,6 +5,17 @@ const PRICE_API = 'https://data-api.binance.vision/api/v3/ticker/price';
 const REFRESH_MS = 30000;
 const COLORS = ['#f0b90b', '#0ecb81', '#3b82f6', '#a855f7', '#f6465d', '#14b8a6', '#f97316', '#ec4899', '#84cc16', '#64748b'];
 
+// Ô nhập số thập phân: bàn phím iPhone tiếng Việt chỉ có dấu phẩy, nên đổi phẩy thành chấm ngay khi gõ
+// (chạy ở pha capture, trước các bộ lắng nghe "input" khác đọc giá trị).
+document.addEventListener('input', (e) => {
+  const el = e.target;
+  if (el.matches?.('input[inputmode="decimal"]') && el.value.includes(',')) {
+    const pos = el.selectionStart;
+    el.value = el.value.replace(/,/g, '.');
+    try { el.setSelectionRange(pos, pos); } catch {}
+  }
+}, true);
+
 let txs = load();
 let prices = {};      // { SOL: 123.4 }
 let allSymbols = [];  // các coin có cặp USDT trên Binance
