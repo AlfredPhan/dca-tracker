@@ -258,6 +258,12 @@ function renderOvMarket(btc) {
       lines.push(['📶', 'NATR + Williams %R (ngày)', `<b class="${c}">${t}</b> <small class="muted">NATR ${r.pr.toFixed(0)} · %R ${r.wr.toFixed(1)} · chi tiết ở tab Tay to</small>`]);
     } else if (!ov.nwTried) { ov.nwTried = true; nwLoad().then(() => renderOverview()).catch(() => {}); }
   }
+  // Hash Ribbons (bigplayers.js): tải lần đầu rồi vẽ lại.
+  if (typeof hrLoad === 'function') {
+    const h = hrState();
+    if (h) lines.push(['⛏', 'Hash Ribbons (thợ đào)', `<b class="${h.cls}">${h.txt}</b> <small class="muted">tín hiệu mạnh khi cắt lên lúc MVRV dưới 1.2 · chi tiết ở tab Tay to</small>`]);
+    else if (!ov.hrTried) { ov.hrTried = true; hrLoad().then(() => renderOverview()).catch(() => {}); }
+  }
   if (typeof cycleState === 'function') {
     const cs = cycleState();
     lines.push(['⏳', 'Chu kỳ halving', `tháng thứ <b>${cs.fromTop.toFixed(1)}</b> sau đỉnh 10/2025 <small class="muted">· đáy các chu kỳ trước: 12–13.5 tháng sau đỉnh · halving sau ~4/2028</small>`]);

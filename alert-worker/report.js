@@ -1,13 +1,14 @@
 // Báo cáo đóng nến khung lớn của BTC, gửi lúc 7:02 sáng giờ VN (2 phút sau khi nến Binance đóng lúc 00:00 UTC).
 //   Mỗi ngày: chỉ nhắn khi chỉ báo Celasor (NATR + Williams %R) khung ngày vừa bật tín hiệu đáy.
 //   Thứ Hai: nến tuần (giá, RSI tuần, Celasor tuần, đường 200 tuần, Pivot tuần mới).
-//   Ngày 1: nến tháng (giá, RSI tháng, Celasor tháng, MVRV, đường 200 tuần, chu kỳ halving, Pivot tháng mới).
+//   Ngày 1: nến tháng (giá, RSI tháng, Celasor tháng, MVRV, Hash Ribbons, đường 200 tuần, chu kỳ halving, Pivot tháng mới).
 //   1/1, 1/4, 1/7, 1/10: nến quý (giá, RSI quý, Pivot quý mới).
 //   1/1: nến năm (giá, RSI năm, % từng tháng, so với các năm cùng giai đoạn chu kỳ, Pivot năm mới).
 // Không có khung H4.
 
 import { rsiSeries } from './elliott.js';
 import { computeLevels } from './pivot.js';
+import { hashData, hashLine } from './hashribbons.js';
 
 const DAY = 864e5;
 const MON = 30.44 * DAY;
@@ -125,8 +126,9 @@ async function monthReport(B, months, weeks, days) {
   const c = months[months.length - 1], mm = new Date(c.t);
   const lv = computeLevels(days.map((x) => [x.t, x.o, x.h, x.l, x.c]), B).m;
   const mv = await mvrvLines(c.c).catch((e) => `📏 MVRV: không lấy được (${e.message})`);
+  const hl = await hashData(B).then(hashLine).catch((e) => `⛏ Hash Ribbons: không lấy được (${e.message})`);
   return [`🗓 <b>Đóng nến tháng ${mm.getUTCMonth() + 1}/${mm.getUTCFullYear()} BTC</b>`, priceLines(c),
-    rsiLine('tháng', 'tháng trước', months.map((x) => x.c)), nwLine('tháng', months, 60), mv, wmaLine(weeks), cycleLines(B),
+    rsiLine('tháng', 'tháng trước', months.map((x) => x.c)), nwLine('tháng', months, 60), mv, hl, wmaLine(weeks), cycleLines(B),
     pivotLines(`tháng ${new Date(B).getUTCMonth() + 1}`, lv, c.c)];
 }
 

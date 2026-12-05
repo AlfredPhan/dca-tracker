@@ -12,6 +12,7 @@ import { planCheck, planStatus } from './plan.js';
 import { btcBuyCheck, btcBuyStatus } from './btcbuy.js';
 import { mvrvCheck } from './mvrv.js';
 import { closeReports } from './report.js';
+import { hashCheck } from './hashribbons.js';
 
 // Binance chặn một số vùng của Cloudflare, nên thử lần lượt các host.
 const BINANCE_HOSTS = ['https://api-gcp.binance.com', 'https://api.binance.com', 'https://data-api.binance.vision'];
@@ -279,6 +280,13 @@ async function check(env, scheduledTime, storage) {
     try {
       for (const m of await mvrvCheck({ storage, getJson, host, end, cfgStr: env.MVRV_ALERT })) await sendTelegram(env, m);
     } catch (e) { console.log('mvrv error:', e.message); }
+  }
+
+  // Hash Ribbons + bộ lọc MVRV: thợ đào đầu hàng đủ 20 ngày, tín hiệu mua (HASH_RIBBONS = "0" để tắt).
+  if (env.HASH_RIBBONS !== '0') {
+    try {
+      for (const m of await hashCheck({ storage, end })) await sendTelegram(env, m + ` · <a href="${SITE.replace('#whale', '#big')}">web</a>`);
+    } catch (e) { console.log('hash error:', e.message); }
   }
 
   // 7:02 sáng: báo cáo đóng nến tuần/tháng/quý/năm của BTC (RSI, Celasor, MVRV, đường 200 tuần, chu kỳ, Pivot mới)

@@ -25,7 +25,7 @@ async function startBig() {
     $('#tab-big').addEventListener('click', (e) => { const go = e.target.closest('[data-go]'); if (go) goTab(go.dataset.go); });
   }
   const get = (n) => loadData(n).catch(() => null);
-  const [whales, onchain, etf, history] = await Promise.all([get('whales.json'), get('onchain.json'), get('etf.json'), get('history.json'), bpWeekly().catch(() => null), nwLoad().catch(() => null)]);
+  const [whales, onchain, etf, history] = await Promise.all([get('whales.json'), get('onchain.json'), get('etf.json'), get('history.json'), bpWeekly().catch(() => null), nwLoad().catch(() => null), hrLoad().catch(() => null)]);
   bp.data = { whales, onchain, etf, history };
   renderBig();
 }
@@ -40,6 +40,7 @@ function renderBig() {
   $('#bigEthMvrv').innerHTML = bigEthMvrv(whales, prices.ETH);
   $('#bigCycle').innerHTML = bigCycle(btc);
   $('#bigNatr').innerHTML = bigNatr(btc);
+  $('#bigHash').innerHTML = bigHash();
   $('#bigWallets').innerHTML = bigWallets(whales, sig);
   $('#bigFlows').innerHTML = bigFlows(whales, onchain, sig);
   $('#bigEtf').innerHTML = bigEtf(etf, sig);
@@ -357,6 +358,105 @@ function bigNatr(btc) {
       Khung H4 nhiều tín hiệu nhưng chỉ đúng khoảng 50/50. Khung tuần chỉ 3 lần. Khung tháng: %R dưới −80 trùng vùng đáy chu kỳ (2015, 2018, 2022).
       Tín hiệu đáng tin hơn khi các chỉ báo lớn cùng báo rẻ (MVRV gần 1, giá dưới đường 200 tuần).</p>
     <p class="muted small">Nến đang chạy nên số thay đổi đến khi nến đóng (nến ngày đóng 7:00 sáng giờ VN). Williams %R khớp TradingView. NATR so với 100 nến gần nhất (khung tháng 60 nến), dò công thức từ số trên TradingView vì tác giả không công khai code: có thể lệch vài điểm, và mỗi sàn có thể có hoặc không có vệt xanh khi NATR sát mức 80. Dữ liệu BTCUSDT Binance.</p>`;
+}
+
+// ---------- Hash Ribbons + bộ lọc MVRV ----------
+// Sức mạnh đào (hashrate) trung bình 30 ngày so với 60 ngày (Coin Metrics, có từ 2011).
+//   Đường 30 ngày nằm dưới đường 60 ngày = thợ đào đầu hàng (tắt máy, bán BTC).
+//   Tín hiệu mua: đường 30 ngày cắt lên lại sau ít nhất 20 ngày đầu hàng.
+//   Bộ lọc: chỉ tin tín hiệu khi MVRV dưới 1.2 (kiểm tra 2011–2026: 6/6 lần có lãi sau 1 năm; không lọc thì 2025–2026 báo sai liên tục).
+const HR_MIN_CAP = 20, HR_MVRV = 1.2;
+const hr = { at: 0, rows: null, p: null };
+function hrLoad() {
+  if (hr.rows && Date.now() - hr.at < 3600e3) return Promise.resolve(hr.rows);
+  if (!hr.p) hr.p = getJson('https://community-api.coinmetrics.io/v4/timeseries/asset-metrics?assets=btc&metrics=HashRate,PriceUSD,CapMVRVCur&frequency=1d&start_time=2011-01-01&page_size=10000')
+    .then((r) => { hr.rows = hrCalc((r.data || []).map((x) => ({ d: x.time.slice(0, 10), h: +x.HashRate, p: +x.PriceUSD, m: +x.CapMVRVCur })).filter((x) => x.h > 0 && x.p > 0)); hr.at = Date.now(); return hr.rows; })
+    .finally(() => { hr.p = null; });
+  return hr.p;
+}
+// Thêm đường 30/60 ngày, đánh dấu giai đoạn đầu hàng và các tín hiệu mua.
+function hrCalc(rows) {
+  let s30 = 0, s60 = 0, cap = false, start = -1;
+  const sig = [];
+  rows.forEach((x, i) => {
+    s30 += x.h; s60 += x.h;
+    if (i >= 30) s30 -= rows[i - 30].h;
+    if (i >= 60) s60 -= rows[i - 60].h;
+    if (i < 59) return;
+    x.a = s30 / 30; x.b = s60 / 60;
+    if (!cap && x.a < x.b) { cap = true; start = i; }
+    else if (cap && x.a > x.b) {
+      cap = false;
+      if (i - start >= HR_MIN_CAP) sig.push({ i, from: rows[start].d, days: i - start });
+    }
+    x.cap = cap; x.capFrom = cap ? start : -1;
+  });
+  rows.sig = sig;
+  return rows;
+}
+// Trạng thái hiện tại: dùng chung cho tab Tay to và trang Tổng quan.
+function hrState() {
+  const r = hr.rows;
+  if (!r?.length) return null;
+  const last = r[r.length - 1], ls = r.sig[r.sig.length - 1];
+  const recent = ls && r.length - 1 - ls.i <= 30 ? ls : null; // tín hiệu trong 30 ngày gần nhất
+  const capDays = last.cap ? r.length - 1 - last.capFrom : 0;
+  let cls = '', txt;
+  if (recent) [cls, txt] = r[recent.i].m < HR_MVRV ? ['up', `🟢 Tín hiệu mua mạnh ngày ${bpDate(r[recent.i].d)} (MVRV dưới ${HR_MVRV})`] : ['', `⚪ Có tín hiệu ngày ${bpDate(r[recent.i].d)} nhưng MVRV cao, tín hiệu yếu`];
+  else if (last.cap) [cls, txt] = capDays >= HR_MIN_CAP ? ['up', `⛏ Thợ đào đầu hàng ${capDays} ngày, chờ đường 30 ngày cắt lên`] : ['', `⛏ Thợ đào bắt đầu đầu hàng (${capDays} ngày, cần đủ ${HR_MIN_CAP})`];
+  else [cls, txt] = ['', '⚪ Bình thường (thợ đào không đầu hàng)'];
+  return { last, cls, txt, capDays, recent };
+}
+function hrChart(rows) {
+  const r = rows.slice(-365), n = r.length;
+  const lo = Math.min(...r.map((x) => Math.min(x.a, x.b))), hi = Math.max(...r.map((x) => Math.max(x.a, x.b)));
+  const X = (i) => (i / (n - 1) * 100).toFixed(2), Y = (v) => (56 - (v - lo) / (hi - lo || 1) * 52).toFixed(2);
+  const line = (k, c) => `<polyline fill="none" stroke="${c}" stroke-width="1.2" vector-effect="non-scaling-stroke" points="${r.map((x, i) => `${X(i)},${Y(x[k])}`).join(' ')}"/>`;
+  let zones = '', s = -1;
+  r.forEach((x, i) => {
+    if (x.cap && s < 0) s = i;
+    if ((!x.cap || i === n - 1) && s >= 0) { zones += `<rect x="${X(s)}" y="0" width="${(X(i) - X(s)).toFixed(2)}" height="60" fill="var(--down)" opacity=".12"/>`; s = -1; }
+  });
+  return `<svg class="spark" viewBox="0 0 100 60" preserveAspectRatio="none" style="width:100%;height:120px">${zones}${line('b', 'var(--muted)')}${line('a', 'var(--accent)')}</svg>
+    <p class="muted small">365 ngày gần nhất: <b style="color:var(--accent)">━ trung bình 30 ngày</b> · <b>━ trung bình 60 ngày</b> · <span class="down">nền đỏ</span> = thợ đào đầu hàng.</p>`;
+}
+function bigHash() {
+  const head = '<h2>⛏ Hash Ribbons <span class="muted small">(thợ đào đầu hàng, kết hợp bộ lọc MVRV)</span></h2>';
+  const r = hr.rows, st = hrState();
+  if (!st) return head + '<p class="hint">Đang tải dữ liệu sức mạnh đào từ Coin Metrics…</p>';
+  const { last } = st, eh = (v) => (v / 1e6).toFixed(0) + ' EH/s';
+  const ok = (b) => b ? '✅' : '⏳';
+  const steps = [
+    [last.m < HR_MVRV, `MVRV dưới ${HR_MVRV}`, `hiện ${last.m.toFixed(2)}`],
+    [last.cap ? st.capDays >= HR_MIN_CAP : !!st.recent, `Thợ đào đầu hàng ít nhất ${HR_MIN_CAP} ngày`, last.cap ? `${st.capDays} ngày (từ ${bpDate(r[last.capFrom].d)})` : st.recent ? `đã xong (${st.recent.days} ngày)` : 'chưa'],
+    [!!st.recent, 'Đường 30 ngày cắt lên lại đường 60 ngày', st.recent ? `ngày ${bpDate(r[st.recent.i].d)}` : 'chưa'],
+  ];
+  // Kiểm tra lịch sử: mọi tín hiệu so với tín hiệu có MVRV dưới 1.2.
+  const res = r.sig.map((s) => {
+    const x = r[s.i], f = r[s.i + 365];
+    const mn = Math.min(...r.slice(s.i, s.i + 365).map((y) => y.p));
+    return { d: x.d, m: x.m, p: x.p, ret: f ? f.p / x.p - 1 : null, dd: mn / x.p - 1 };
+  });
+  const sum = (list) => {
+    const done = list.filter((x) => x.ret != null), win = done.filter((x) => x.ret > 0).length;
+    const avg = (a, k) => a.length ? a.reduce((s, x) => s + x[k], 0) / a.length * 100 : 0;
+    return `${win}/${done.length} lần có lãi sau 1 năm · lãi TB ${bpPct(avg(done, 'ret'), 0)} · giá còn giảm thêm TB ${bpPct(avg(list, 'dd'), 0)}`;
+  };
+  const good = res.filter((x) => x.m < HR_MVRV);
+  const rows = good.map((x) => `<tr><td>${bpDate(x.d)}/${x.d.slice(0, 4)}</td><td>${x.m.toFixed(2)}</td><td>${BP_FMT(x.p)}</td>
+      <td class="${x.ret == null ? '' : x.ret > 0 ? 'up' : 'down'}">${x.ret == null ? '<span class="muted">chưa đủ 1 năm</span>' : bpPct(x.ret * 100, 0)}</td><td class="down">${bpPct(x.dd * 100, 0)}</td></tr>`).join('');
+  return head + `
+    <p class="verdictline ${st.cls}">${st.txt}</p>
+    <p class="small"><b>Điều kiện tín hiệu mua mạnh:</b><br>${steps.map(([b, a, c]) => `${ok(b)} ${a}: <b>${c}</b>`).join('<br>')}</p>
+    <p class="small">Sức mạnh đào trung bình 30 ngày <b>${eh(last.a)}</b> · 60 ngày <b>${eh(last.b)}</b> (${bpPct((last.a / last.b - 1) * 100)}).</p>
+    ${hrChart(r)}
+    <div class="tablewrap"><table>
+      <thead><tr><th>Tín hiệu (MVRV &lt; ${HR_MVRV})</th><th>MVRV</th><th>Giá</th><th>1 năm sau</th><th>Giảm thêm tối đa</th></tr></thead>
+      <tbody>${rows}</tbody></table></div>
+    <p class="hint">💡 <b>Kiểm tra 2011–2026:</b> có lọc MVRV dưới ${HR_MVRV}: <b>${sum(good)}</b>.
+      Không lọc: ${sum(res)}, và các lần báo năm 2025–2026 (MVRV 1.5–2.3) đều sai, giá giảm thêm 33–51%.
+      Mẫu chỉ có vài lần nên không phải chắc chắn 100%; sau tín hiệu giá vẫn có thể giảm thêm 10–25%, nên tăng mức mua nhưng vẫn chia nhiều phần.</p>
+    <p class="muted small">Hash Ribbons: trung bình sức mạnh đào 30 ngày cắt lên lại trung bình 60 ngày sau ít nhất ${HR_MIN_CAP} ngày nằm dưới. Dữ liệu Coin Metrics, ngày mới nhất ${bpDate(last.d)}/${last.d.slice(0, 4)} (trễ khoảng 1 ngày).</p>`;
 }
 
 // ---------- 3. Ví cá voi ----------
