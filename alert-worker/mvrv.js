@@ -78,9 +78,11 @@ function phaseLines(ph, real) {
   return L;
 }
 
-export async function mvrvCheck({ storage, getJson, host, end, cfgStr }) {
+// skipBuy: các mức gom đã có btcauto.js báo (BTC_BUY = "auto"), bỏ ở đây để không báo trùng.
+export async function mvrvCheck({ storage, getJson, host, end, cfgStr, ranges, skipBuy = [] }) {
   const cfg = parseMvrv(cfgStr);
   if (!cfg || !host) return [];
+  cfg.buy = cfg.buy.filter((L) => !skipBuy.includes(L));
   const out = [];
   let st = await storage.get(KEY);
   const fresh = !st || st.sig !== cfgStr;
@@ -115,7 +117,8 @@ export async function mvrvCheck({ storage, getJson, host, end, cfgStr }) {
     } catch (e) { console.log('mvrv cm', e.message); if (!st.real) { await storage.put(KEY, st); return out; } }
   }
 
-  const t = await getJson(`${host}/api/v3/ticker?windowSize=1m&type=MINI&symbol=BTCUSDT`);
+  // Giá đúng phút vừa qua (worker tính từ lệnh khớp, phủ kín từng phút); thiếu thì lấy ticker 1 phút.
+  const t = ranges?.BTC ? { lowPrice: ranges.BTC.low, highPrice: ranges.BTC.high, lastPrice: ranges.BTC.last } : await getJson(`${host}/api/v3/ticker?windowSize=1m&type=MINI&symbol=BTCUSDT`);
   const low = +t.lowPrice, high = +t.highPrice, last = +t.lastPrice;
   if (!(low > 0 && high > 0 && last > 0)) { await storage.put(KEY, st); return out; }
   const m = last / st.real;

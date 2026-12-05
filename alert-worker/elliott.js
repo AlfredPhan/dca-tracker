@@ -232,7 +232,7 @@ export function weeklyLines(w, w3) {
   return lines;
 }
 
-async function bigCloses(st, getJson, host, end) {
+export async function bigCloses(st, getJson, host, end) {
   const lines = [];
   const t = new Date(end);
   if (t.getUTCDay() === 1) {

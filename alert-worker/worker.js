@@ -13,6 +13,8 @@ import { btcBuyCheck, btcBuyStatus } from './btcbuy.js';
 import { mvrvCheck } from './mvrv.js';
 import { closeReports } from './report.js';
 import { hashCheck } from './hashribbons.js';
+import { btcAutoCheck, btcAutoStatus, BUY_ZONES } from './btcauto.js';
+import { altAutoCheck, altAutoStatus, parseAutoPlan } from './altauto.js';
 
 // Binance chặn một số vùng của Cloudflare, nên thử lần lượt các host.
 const BINANCE_HOSTS = ['https://api-gcp.binance.com', 'https://api.binance.com', 'https://data-api.binance.vision'];
@@ -35,6 +37,9 @@ export class Scanner extends DurableObject {
       try { status.elliott = elliottStatus(this.env.ELLIOTT_BTC, await this.ctx.storage.get('elliott:btc')); } catch {}
       try { status.plan = planStatus(this.env.PLAN, await this.ctx.storage.get('plan:v1')); } catch {}
       try { status.btcBuy = btcBuyStatus(this.env.BTC_BUY, await this.ctx.storage.get('btcbuy:v1')); } catch {}
+      // Kế hoạch tự động (mức tự cập nhật theo giá): web tự tính trực tiếp, đây là bản dự phòng.
+      try { status.btcAuto = btcAutoStatus(await this.ctx.storage.get('btcauto:v1')); } catch {}
+      try { if (parseAutoPlan(this.env.PLAN)) status.plan = altAutoStatus(this.env.PLAN, await this.ctx.storage.get('altauto:v3')); } catch {}
       return Response.json({ updated: Date.now(), coins, days, status });
     }
     const { scheduledTime } = await request.json();
@@ -174,6 +179,8 @@ async function check(env, scheduledTime, storage) {
   const source = host ? 'Binance' : 'OKX';
   const blocks = [];
   const errors = [];
+  const ranges = {}; // giá thấp/cao/cuối của đúng phút [start, end) theo coin, tính từ lệnh khớp trên sàn chính
+  const cutCoins = []; // phút quá sôi động, chưa lấy hết lệnh: lấy thêm nến 1 phút cho chính xác
   const tally = {}; // cộng dồn lệnh lớn của phút này theo coin (gộp các sàn) cho bản tổng kết ngày
 
   // Mỗi việc quét = 1 coin trên 1 sàn. Sàn phụ được ghi tên ở cuối dòng.
@@ -191,6 +198,12 @@ async function check(env, scheduledTime, storage) {
   await Promise.all(jobs.map(async ({ coin, min, max, label, get }) => {
     try {
       const trades = await get();
+      if (!label && trades.length) {
+        let lo = Infinity, hi = 0;
+        for (const t of trades) { if (t.price < lo) lo = t.price; if (t.price > hi) hi = t.price; }
+        ranges[coin] = { low: lo, high: hi, last: trades[trades.length - 1].price };
+        if (trades.cut) cutCoins.push(coin);
+      }
       let buy = 0, sell = 0, nBuy = 0, nSell = 0, maxV = 0, lastPrice = 0;
       for (const t of trades) {
         lastPrice = t.price;
@@ -239,6 +252,36 @@ async function check(env, scheduledTime, storage) {
       `\n<i>${vnTime(start)} · ${source}</i> · <a href="${SITE}">web</a>`);
   }
 
+  // Phủ kín từng phút: coin bị cắt bớt lệnh thì lấy nến 1 phút đúng phút đó; phút cron bị lỡ thì lấy bù nến 1 phút của BTC.
+  if (host) {
+    await Promise.all(cutCoins.map(async (coin) => {
+      try {
+        const k = (await getJson(`${host}/api/v3/klines?symbol=${coin}USDT&interval=1m&startTime=${start}&limit=1`))[0];
+        if (k && k[0] === start) ranges[coin] = { low: Math.min(+k[3], ranges[coin].low), high: Math.max(+k[2], ranges[coin].high), last: +k[4] };
+      } catch (e) { console.log('range kline', coin, e.message); }
+    }));
+    // Lệnh khớp BTC phút này lỗi (429, 5xx...) thì lấy luôn nến 1 phút của phút này.
+    // ranges:lastEnd chỉ tiến tới khi phút này đã được phủ, phút nào lỗi thì lần sau lấy bù.
+    try {
+      const haveNow = !!ranges.BTC;
+      const lastEnd = await storage.get('ranges:lastEnd');
+      const from = lastEnd && lastEnd < start && start - lastEnd <= 6 * 3600e3 ? lastEnd : start;
+      const to = haveNow ? start : end;
+      let covered = haveNow ? end : null;
+      if (from < to) {
+        const k = await getJson(`${host}/api/v3/klines?symbol=BTCUSDT&interval=1m&startTime=${from}&endTime=${to - 1}&limit=400`);
+        if (k.length) {
+          const r = ranges.BTC || { low: Infinity, high: 0, last: +k[k.length - 1][4] };
+          for (const c of k) { r.low = Math.min(r.low, +c[3]); r.high = Math.max(r.high, +c[2]); }
+          ranges.BTC = r;
+          if (k.length > 1 || !haveNow) console.log(`gap fill BTC ${k.length} phút`);
+        }
+        if (!haveNow) covered = k.length && k[k.length - 1][0] === start ? end : start;
+      }
+      if (covered) await storage.put('ranges:lastEnd', covered);
+    } catch (e) { console.log('gap fill', e.message); }
+  }
+
   try { await recordDay(storage, start, tally); } catch (e) { console.log('recordDay error:', e.message); }
 
   // Báo giá chạm mức Pivot. Lúc 7:00 (đóng nến) không cập nhật mức để dành request cho bản tổng kết; phút sau mới cập nhật.
@@ -249,27 +292,40 @@ async function check(env, scheduledTime, storage) {
       coins: [...coins.map((c) => c.coin), ...(env.PIVOT_GOLD === '0' ? [] : ['XAU'])],
       frames: (env.PIVOT_FRAMES || 'd,w,m,y').toLowerCase().split(',').map((s) => s.trim()).filter(Boolean),
       names: (env.PIVOT_LEVELS || 'R3,R2,R1,P,S1,S2,S3').toUpperCase().split(',').map((s) => s.trim()).filter(Boolean),
-      refreshLimit: sod ? 0 : 4,
+      refreshLimit: sod ? 0 : 4, ranges,
     });
     if (msg) await sendTelegram(env, msg);
   } catch (e) { console.log('pivot error:', e.message); }
 
   // Theo dõi kịch bản sóng Elliott của BTC (điểm sóng trong ELLIOTT_BTC, để trống hoặc "0" để tắt).
-  if (env.ELLIOTT_BTC && env.ELLIOTT_BTC !== '0') {
+  // Chế độ tự động (ELLIOTT_BTC = "auto" và/hoặc BTC_BUY = "auto"): mức tự cập nhật theo giá, không cần sửa tay.
+  const autoFib = env.ELLIOTT_BTC === 'auto', autoBuy = env.BTC_BUY === 'auto';
+  if (autoFib || autoBuy) {
+    try {
+      for (const m of await btcAutoCheck({ storage, getJson, host, end, ranges, fib: autoFib, buy: autoBuy, site: SITE.replace('#whale', '#overview') })) await sendTelegram(env, m);
+    } catch (e) { console.log('btcauto error:', e.message); }
+  }
+  if (parseAutoPlan(env.PLAN)) {
+    try {
+      for (const m of await altAutoCheck({ storage, getJson, host, end, planStr: env.PLAN, ranges, site: SITE.replace('#whale', '#overview') })) await sendTelegram(env, m);
+    } catch (e) { console.log('altauto error:', e.message); }
+  }
+
+  if (env.ELLIOTT_BTC && env.ELLIOTT_BTC !== '0' && !autoFib) {
     try {
       for (const m of await elliottCheck({ storage, getJson, host, end, cfgStr: env.ELLIOTT_BTC })) await sendTelegram(env, m);
     } catch (e) { console.log('elliott error:', e.message); }
   }
 
   // Kế hoạch danh mục: vùng DCA/cắt lỗ cho coin giữ, vùng hồi để bán chuyển BTC cho coin yếu (chạy sau Elliott).
-  if (env.PLAN && env.PLAN !== '0') {
+  if (env.PLAN && env.PLAN !== '0' && !parseAutoPlan(env.PLAN)) {
     try {
       for (const m of await planCheck({ storage, getJson, host, end, planStr: env.PLAN })) await sendTelegram(env, m);
     } catch (e) { console.log('plan error:', e.message); }
   }
 
   // Kế hoạch mua BTC từng phần bằng USDT bán altcoin (BTC_BUY, để trống hoặc "0" để tắt).
-  if (env.BTC_BUY && env.BTC_BUY !== '0') {
+  if (env.BTC_BUY && env.BTC_BUY !== '0' && !autoBuy) {
     try {
       for (const m of await btcBuyCheck({ storage, getJson, host, end, cfgStr: env.BTC_BUY })) await sendTelegram(env, m);
     } catch (e) { console.log('btcbuy error:', e.message); }
@@ -278,7 +334,7 @@ async function check(env, scheduledTime, storage) {
   // Cảnh báo MVRV: vùng gom, vùng chốt lời, phân kỳ giá/MVRV (MVRV_ALERT, để trống hoặc "0" để tắt).
   if (env.MVRV_ALERT && env.MVRV_ALERT !== '0') {
     try {
-      for (const m of await mvrvCheck({ storage, getJson, host, end, cfgStr: env.MVRV_ALERT })) await sendTelegram(env, m);
+      for (const m of await mvrvCheck({ storage, getJson, host, end, cfgStr: env.MVRV_ALERT, ranges, skipBuy: env.BTC_BUY === 'auto' ? BUY_ZONES.map((z) => z.m) : [] })) await sendTelegram(env, m);
     } catch (e) { console.log('mvrv error:', e.message); }
   }
 

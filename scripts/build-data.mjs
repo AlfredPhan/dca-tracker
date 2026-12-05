@@ -520,9 +520,9 @@ async function buildWhales(prev) {
 // Kịch bản Elliott BTC (đang ở sóng nào, các mức Fib) và kế hoạch bán/giữ từng coin (mức nào bot đã báo).
 async function buildStatus() {
   const d = await loadBot();
-  if (!d.status?.elliott && !d.status?.plan) throw new Error('bot chưa có trạng thái (cần deploy bản mới của bot)');
+  if (!d.status?.elliott && !d.status?.plan && !d.status?.btcAuto) throw new Error('bot chưa có trạng thái (cần deploy bản mới của bot)');
   console.log(`status: Elliott ${d.status.elliott?.phase || '—'}, kế hoạch ${d.status.plan?.length || 0} coin`);
-  return { updated: d.updated, elliott: d.status.elliott || null, plan: d.status.plan || null, btcBuy: d.status.btcBuy || null };
+  return { updated: d.updated, elliott: d.status.elliott || null, plan: d.status.plan || null, btcBuy: d.status.btcBuy || null, btcAuto: d.status.btcAuto || null };
 }
 
 // ---------- Chạy ----------

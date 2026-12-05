@@ -1,7 +1,7 @@
 'use strict';
 // ---------- Tab Tổng quan: những gì quan trọng nhất trên 1 trang ----------
 // Giá và lãi/lỗ: trực tiếp từ Binance (cùng nhịp 30 giây với tab Danh mục).
-// Kịch bản Elliott BTC và kế hoạch bán/giữ 7 coin: data/status.json, GitHub Actions lấy từ bot Telegram mỗi giờ.
+// BTC (Fib + vùng mua MVRV) và kế hoạch bán/giữ từng coin: tự tính trực tiếp trong autoplan.js; đáy chốt ngày/tuần của bot lấy từ data/status.json.
 // Thị trường và lịch: các file data/*.json sẵn có + Fear & Greed.
 
 const OV_NEAR = 5;          // cách vùng giá ≤ 5% thì đưa lên mục "Cần chú ý"
@@ -41,7 +41,8 @@ async function ovLoad24h() {
   renderOverview();
 }
 
-const ovPlan = () => ov.status?.plan || [];
+// Danh sách coin + chế độ (bán/giữ): autoplan.js, lấy từ bot nếu bot đang chạy tự động.
+const ovPlan = () => apPlanList(ov.status).map(([coin, mode]) => ({ coin, mode }));
 const ovHeld = () => computeHoldings().filter((h) => h.qty > 0 && h.coin !== 'USDT');
 
 // ---------- Render ----------
@@ -92,9 +93,22 @@ function renderOvSummary(hs) {
 // ---------- Kế hoạch 7 coin ----------
 function renderOvPlan(hs, focus) {
   const el = $('#ovPlan');
-  const plan = ovPlan();
+  const list = ovPlan(), coins = list.map((c) => c.coin);
+  // Nến ngày (BTC + các coin): tải lần đầu và mỗi 10 phút, xong thì vẽ lại.
+  if (apStale(coins)) apLoad(coins).then(() => renderOverview()).catch(() => {});
+  // Mức tự tính theo giá trực tiếp (autoplan.js). Đáy chốt ngày/tuần lấy từ bot nếu có, để khớp tin Telegram.
+  const bot = Object.fromEntries((ov.status?.plan || []).filter((x) => x.auto && x.g).map((x) => [x.coin, x.g]));
+  const missing = [];
+  const manual = ov.status?.plan?.length && !ov.status.plan.every((x) => x.auto);
+  const plan = manual ? ov.status.plan.map((c) => ({ ...c, names: c.levels.map(() => ''), ladder: [], g: null })) : list.map((c) => {
+    const a = apAlt(c.coin, c.mode, prices[c.coin], bot[c.coin]);
+    if (!a) { missing.push(c.coin); return null; }
+    // Coin bán đã hồi qua mọi mức: hiện 2 mức cao nhất (đã qua) để nhắc bán nốt.
+    const z = c.mode === 'sell' && !a.zones.length ? a.ladder.slice(-2) : a.zones;
+    return { ...c, levels: z.map((x) => x.p), names: z.map((x) => x.k), hit: [], stop: a.stop.p, g: a.g, ladder: a.ladder };
+  }).filter(Boolean);
   if (!plan.length) {
-    el.innerHTML = `<h2>🧭 Kế hoạch từng coin</h2><p class="hint">${ov.at ? 'Chưa có dữ liệu kế hoạch từ bot (cập nhật mỗi giờ, thử lại sau).' : 'Đang tải…'}</p>`;
+    el.innerHTML = `<h2>🧭 Kế hoạch từng coin</h2><p class="hint">${ap.p || !ap.at ? 'Đang tải nến…' : 'Chưa tải được nến Binance, thử lại sau.'}</p>`;
     return;
   }
   const byCoin = Object.fromEntries(hs.map((h) => [h.coin, h]));
@@ -107,11 +121,11 @@ function renderOvPlan(hs, focus) {
       const st = passed ? 'in' : c.hit[i] ? 'hit' : i === nextI ? 'next' : '';
       const d = now ? ovDist(p, now) : null;
       return `<span class="zchip ${st}" title="${c.hit[i] ? 'Bot đã báo mức này' : ''}">
-        <small>${sell ? 'Bán' : 'DCA'} ${i + 1}</small> <b>${fmtPrice(p)}</b>${passed ? ' ✓' : d != null ? ` <small>${ovPct(d)}</small>` : ''}</span>`;
+        <small>${sell ? 'Bán' : 'DCA'} ${i + 1}${c.names[i] ? ' · ' + c.names[i] : ''}</small> <b>${fmtPrice(p)}</b>${passed ? ' ✓' : d != null ? ` <small>${ovPct(d)}</small>` : ''}</span>`;
     }).join('');
     const sd = now ? ovDist(c.stop, now) : null;
     const below = now && now < c.stop;
-    const stop = `<span class="ovstop ${below ? 'down' : ''}">${sell ? 'Thủng đáy' : 'Cắt lỗ'} ${fmtPrice(c.stop)}${sd != null ? ` <small>(${ovPct(sd)})</small>` : ''}
+    const stop = `<span class="ovstop ${below ? 'down' : ''}">${sell ? 'Thủng đáy cũ' : 'Cắt lỗ'} ${fmtPrice(c.stop)}${sd != null ? ` <small>(${ovPct(sd)})</small>` : ''}
       <small class="muted">${sell ? 'đóng nến ngày' : 'đóng nến tuần'}</small></span>`;
     let mine = '<span class="muted small">Bạn chưa nhập lệnh coin này</span>';
     if (h && h.qty > 0) {
@@ -126,8 +140,9 @@ function renderOvPlan(hs, focus) {
     const c24 = ov.t24[c.coin];
     // Mục "Cần chú ý".
     if (now) {
+      const passed = sell ? (c.ladder.length ? c.ladder : c.levels.map((p, i) => ({ k: `vùng bán ${i + 1}`, p }))).filter((x) => x.p <= now) : [];
       if (sell && nextI === -1) focus.push({ pr: 1, icon: '💸', text: `<b>${c.coin}</b> đã lên vùng bán cuối (${fmtPrice(c.levels[c.levels.length - 1])}): bán nốt phần còn lại, chuyển sang BTC.` });
-      else if (sell && nextI > 0 && c.levels[nextI - 1] <= now) focus.push({ pr: 1, icon: '💸', text: `<b>${c.coin}</b> đang ở vùng bán ${nextI} (${fmtPrice(c.levels[nextI - 1])}): nếu chưa bán thì bán phần này.` });
+      else if (sell && passed.length) { const x = passed[passed.length - 1]; focus.push({ pr: 1, icon: '💸', text: `<b>${c.coin}</b> đã hồi qua ${x.k} (${fmtPrice(x.p)}): nếu chưa bán phần nào thì bán một phần.` }); }
       else if (sell && nextI >= 0 && ovDist(c.levels[nextI], now) <= OV_NEAR) focus.push({ pr: 2, icon: '💸', text: `<b>${c.coin}</b> còn <b>${ovPct(ovDist(c.levels[nextI], now))}</b> tới vùng bán ${nextI + 1} (${fmtPrice(c.levels[nextI])}). Chuẩn bị bán.` });
       if (!sell && nextI === -1) focus.push({ pr: 2, icon: '🛒', text: `<b>${c.coin}</b> đang dưới mọi vùng DCA (thấp nhất ${fmtPrice(c.levels[c.levels.length - 1])}). Mua thêm rất ít, chú ý mức cắt lỗ ${fmtPrice(c.stop)}.` });
       else if (!sell && nextI > 0 && c.levels[nextI - 1] >= now) focus.push({ pr: 2, icon: '🛒', text: `<b>${c.coin}</b> đang ở vùng DCA ${nextI} (${fmtPrice(c.levels[nextI - 1])}): có thể mua thêm phần nhỏ.` });
@@ -138,21 +153,24 @@ function renderOvPlan(hs, focus) {
     return { near: now && nextI >= 0 ? Math.abs(ovDist(c.levels[nextI], now)) : 999, html: `
       <div class="ovcoin" data-coin="${esc(c.coin)}">
         <div class="ovhead"><b class="ovname">${esc(c.coin)}</b> <span class="ovpx">${fmtPrice(now)}</span>
-          ${c24 != null ? `<small class="${cls(c24)}">${ovPct(c24)} 24h</small>` : ''}</div>
+          ${c24 != null ? `<small class="${cls(c24)}">${ovPct(c24)} 24h</small>` : ''}
+          ${c.g ? `<small class="muted">· 90 ngày ${fmtPrice(c.g.A)}–${fmtPrice(c.g.H)}</small>` : ''}</div>
         <div class="zchips">${chips}</div>
         <div class="ovfoot">${stop}<span class="ovmine">${mine}</span></div>
       </div>` };
   };
   const group = (mode) => plan.filter((c) => c.mode === mode).map(row).sort((a, b) => a.near - b.near).map((r) => r.html).join('');
   el.innerHTML = `
-    <div class="row between wrap"><h2>🧭 Kế hoạch từng coin</h2><span class="muted small">Vùng giá cố định theo bot Telegram · bấm coin để xem Pivot</span></div>
+    <div class="row between wrap"><h2>🧭 Kế hoạch từng coin</h2><span class="muted small">${manual ? 'Vùng giá cố định theo bot Telegram' : 'Mức tự cập nhật theo giá trực tiếp, giống bot'} · bấm coin để xem Pivot</span></div>
     <h3 class="ovgroup">💸 Bán khi hồi, chuyển sang BTC</h3>${group('sell') || '<p class="hint">Không có.</p>'}
     <h3 class="ovgroup">🛒 Giữ, mua DCA từng phần nhỏ</h3>${group('keep') || '<p class="hint">Không có.</p>'}
     <p class="hint"><span class="zchip next"><small>vùng kế tiếp</small></span> <span class="zchip in">đang ở trong vùng ✓</span> <span class="zchip hit">bot đã báo</span>
-      · % = giá cần đi thêm bao nhiêu để chạm vùng. Vùng bán chia đều số lượng (2 vùng: mỗi vùng một nửa).</p>`;
+      · % = giá cần đi thêm bao nhiêu để chạm vùng. Vùng bán chia đều số lượng (2 vùng: mỗi vùng một nửa).</p>
+    ${manual ? '' : `<p class="muted small">Cách tính (giống bot): dựa trên đỉnh và đáy 90 ngày gần nhất. <b>Coin bán</b>: vùng bán = 2 mức kế tiếp phía trên giá trong thang Fib hồi 0.236 / 0.382 / 0.5 / 0.618 (thang log) và đáy cũ; có đáy mới thì vùng bán tự hạ theo. Thủng đáy cũ khi nến ngày đóng dưới đáy chốt sáng nay.
+      <b>Coin giữ</b>: vùng DCA = đáy 90 ngày, −15%, −28% (chốt mỗi sáng, giá thủng cả 3 vùng thì tính lại ngay); cắt lỗ khi nến tuần đóng dưới đáy đầu tuần −35%.${missing.length ? ` Chưa có dữ liệu: ${missing.join(', ')}.` : ''}</p>`}`;
 }
 
-// ---------- Elliott BTC ----------
+// ---------- Elliott BTC đặt tay (khi bot chạy ELLIOTT_BTC theo điểm sóng, không phải "auto") ----------
 const OV_PHASE = {
   w4: ['↗️ Sóng 4: nhịp hồi', 'BTC đang hồi lên giữa đợt giảm sóng C. Hồi xong thường còn 1 nhịp giảm cuối (sóng 5).',
     'Altcoin: tận dụng nhịp hồi để bán các coin trong kế hoạch bán. Chưa nên mua mạnh.'],
@@ -184,7 +202,7 @@ function ovElliottLevels(e) {
   return L.sort((a, b) => b.p - a.p);
 }
 
-function renderOvElliott(btc, focus) {
+function renderOvElliottManual(btc, focus) {
   const el = $('#ovElliott');
   const e = ov.status?.elliott;
   const c24 = ov.t24.BTC;
@@ -239,6 +257,86 @@ function renderOvElliott(btc, focus) {
     <p class="muted small">Sóng (0) ${ovPx(e.w0)} → (1) ${ovPx(e.w1)} → (2) ${ovPx(e.w2)} → (3) ${ovPx(e.w3)}. Fib thang log.
       ${e.assumed ? 'Mục tiêu sóng 5 đang ước tính theo giả định sóng 4 hồi tới Fib 0.382, sẽ tính lại khi có đỉnh thật. ' : ''}
       Trạng thái từ bot lúc ${fmtHm(ov.status.updated)} (mỗi giờ), % so với giá trực tiếp.</p>`;
+}
+
+// ---------- BTC: đợt giảm từ đỉnh chu kỳ, Fib hồi và vùng mua (tự cập nhật, autoplan.js) ----------
+const ovDm = (t) => { const d = new Date(t); return `${d.getDate()}/${d.getMonth() + 1}/${d.getFullYear()}`; };
+
+// Giai đoạn hiện tại theo vị trí giá so với đáy và các mức Fib đã lấy lại.
+function ovBtcPhase(a, btc) {
+  if (a.top / a.low < 1.1) return ['end', '🚀 BTC đang ở gần đỉnh chu kỳ', `Đỉnh ${ovPx(a.top)}, giá chưa giảm quá 10% từ đỉnh nên chưa có đợt giảm để tính Fib.`,
+    'Không mua đuổi. Altcoin trong kế hoạch bán: tới vùng bán thì bán.'];
+  const fromLow = ovDist(btc, a.low);
+  const passed = a.fib.filter((f) => btc >= f.p);
+  const top = passed[passed.length - 1];
+  const fib = (L) => a.fib.find((f) => f.L === L);
+  if (fromLow <= 3) return ['w5', '🔻 Đang ở sát đáy của đợt giảm', `BTC chỉ cách đáy ${ovPx(a.low)} ${ovPct(fromLow)}. Có đáy mới thì các mức Fib tự tính lại theo đáy mới.`,
+    'Chưa có dấu hiệu đảo chiều. Mua BTC từng phần theo các vùng giá vốn bên dưới, không dồn hết một lần.'];
+  if (!top) return ['w4', '↗️ Hồi nhẹ từ đáy', `BTC đã bật ${ovPct(fromLow)} từ đáy ${ovPx(a.low)}, chưa lấy lại Fib 0.236 (${ovPx(a.fib[0].p)}).`,
+    'Nhịp hồi còn yếu, dễ quay lại đáy. Altcoin trong kế hoạch bán: hồi tới vùng bán thì bán.'];
+  if (top.L < 0.382) return ['w4', '↗️ Đang hồi: đã qua Fib 0.236', `BTC đã lấy lại Fib 0.236. Kháng cự chính của nhịp hồi là Fib 0.382 (${ovPx(fib(0.382).p)}).`,
+    'Tận dụng nhịp hồi để bán các altcoin trong kế hoạch bán. Chưa mua BTC mạnh.'];
+  if (top.L < 0.618) return ['w4', `↗️ Hồi mạnh: đã qua Fib ${top.L}`, `BTC đã vượt kháng cự Fib 0.382. Vượt và giữ được Fib 0.618 (${ovPx(fib(0.618).p)}) mới là dấu hiệu đảo chiều rõ.`,
+    'Mua BTC từng phần, chưa dồn hết. Altcoin yếu: tiếp tục bán khi hồi.'];
+  return ['end', '🟢 Có khả năng đã đảo chiều', `BTC đã lấy lại Fib ${top.L} của toàn bộ đợt giảm từ đỉnh.`,
+    'Nến tuần đóng trên mức này thì có thể mua nốt phần BTC còn lại.'];
+}
+
+function renderOvElliott(btc, focus) {
+  // Bot quay về kịch bản Elliott đặt tay: hiện đúng các mức bot đang báo.
+  if (ov.status?.elliott) return renderOvElliottManual(btc, focus);
+  const el = $('#ovElliott');
+  const c24 = ov.t24.BTC;
+  const head = `<div class="row between wrap"><h2>🌊 BTC: đợt giảm và vùng mua</h2>
+    <span><b class="ovbtc">${ovPx(btc)}</b> ${c24 != null ? `<small class="${cls(c24)}">${ovPct(c24)} 24h</small>` : ''}</span></div>`;
+  const mv = typeof mvrvState === 'function' ? mvrvState(ov.whales, btc) : null;
+  const real = mv?.real || ov.status?.btcAuto?.real || null;
+  const a = btc ? apBtc(btc, real) : null;
+  if (!a) { el.innerHTML = head + `<p class="hint">${ap.at || !ap.p ? 'Đang tải nến BTC…' : 'Đang tải…'}</p>`; return; }
+  const [phase, title, what, todo] = ovBtcPhase(a, btc);
+  const drop = a.top / a.low >= 1.1; // có đợt giảm thật (≥ 10%) mới hiện mức Fib và nhắc sát đáy
+
+  // Thang mức: đỉnh, các mức Fib, giá vốn chung, đáy. Giá hiện tại chèn vào đúng chỗ.
+  const lv = [{ p: a.top, label: `Đỉnh chu kỳ ${ovDm(a.topT)} · vượt lên = đỉnh mới, mọi mức tính lại`, kind: 'inv' }];
+  if (drop) for (const f of a.fib) lv.push({ p: f.p, label: `Fib ${f.L} · ${AP_FIB_NOTE[f.L]}`, kind: 'retr', hit: btc >= f.p, fib: true });
+  if (real) lv.push({ p: real, label: 'Giá vốn chung (MVRV 1) · nến tuần đóng trên = xác nhận đáy', kind: 'tgt', hit: btc >= real });
+  if (drop) lv.push({ p: a.low, label: `Đáy đợt giảm ${ovDm(a.lowT)} · thủng = đáy mới, Fib tự hạ theo`, kind: 'base' });
+  lv.sort((x, y) => y.p - x.p);
+  let rows = '', placed = false;
+  const nowRow = `<div class="ewrow now"><span>▶ ${ovPx(btc)}</span><span>Giá hiện tại</span><span></span></div>`;
+  for (const x of lv) {
+    if (!placed && btc > x.p) { rows += nowRow; placed = true; }
+    const d = ovDist(x.p, btc);
+    rows += `<div class="ewrow ${x.kind} ${x.hit ? 'hit' : ''}"><span>${ovPx(x.p)}</span><span>${x.label}${x.hit ? ' ✓' : ''}</span><span class="${Math.abs(d) <= OV_ELLIOTT_NEAR ? 'warn' : 'muted'}">${ovPct(d)}</span></div>`;
+    if ((x.fib || x.kind === 'tgt') && Math.abs(d) <= OV_ELLIOTT_NEAR) focus.push({ pr: 2, icon: '🌊', text: `BTC ${d >= 0 ? `còn <b>${ovPct(d)}</b> tới` : `vừa vượt (${ovPct(-d)})`} ${ovPx(x.p)}: ${x.label.split(' · ')[0]}.` });
+  }
+  if (!placed) rows += nowRow;
+  if (drop && ovDist(btc, a.low) <= 3) focus.push({ pr: 1, icon: '🔻', text: `BTC đang sát đáy đợt giảm ${ovPx(a.low)} (${ovPct(ovDist(btc, a.low))}). Thủng thì Fib và vùng bán altcoin tự tính lại.` });
+
+  // Vùng mua BTC theo giá vốn chung (MVRV): tự dịch theo giá vốn mỗi ngày.
+  let buy = '';
+  if (a.zones.length) {
+    const nextI = a.zones.findIndex((z) => z.p < btc);
+    const chips = a.zones.map((z, i) => {
+      const inZone = btc <= z.p, d = ovDist(z.p, btc);
+      return `<span class="zchip ${inZone ? 'in' : z.hit ? 'hit' : i === nextI ? 'next' : ''}" title="${z.note}${z.hit ? ' · giá đã chạm' : ''}"><small>MVRV ${z.m}</small> <b>${ovPx(z.p)}</b>${inZone ? ' ✓' : ` <small>${ovPct(d)}</small>`}</span>`;
+    }).join('');
+    buy = `<h3 class="ovgroup">🟠 Vùng mua BTC từng phần</h3><div class="zchips">${chips}</div>
+      <p class="hint">Vùng mua = giá vốn chung ${ovPx(real)} × hệ số (đáy các chu kỳ trước ở MVRV 0.56–0.75). Giá vốn chung đổi mỗi ngày nên vùng tự dịch theo. Chia tiền thành nhiều phần, mỗi vùng mua một phần.</p>`;
+    if (nextI > 0) { const z = a.zones[nextI - 1]; focus.push({ pr: 1, icon: '🟠', text: `BTC đang ở vùng mua <b>MVRV ${z.m}</b> (${ovPx(z.p)}, ${z.note}): nếu chưa mua phần này thì mua.` }); }
+    else if (nextI === -1) focus.push({ pr: 1, icon: '🟠', text: `BTC dưới mọi vùng mua (sâu nhất ${ovPx(a.zones[a.zones.length - 1].p)}, đáy sâu nhất lịch sử). Mua rất ít, giữ tiền dự phòng.` });
+    else if (-ovDist(a.zones[0].p, btc) <= 3) focus.push({ pr: 2, icon: '🟠', text: `BTC còn <b>${ovPct(ovDist(a.zones[0].p, btc))}</b> tới vùng mua MVRV ${a.zones[0].m} (${ovPx(a.zones[0].p)}).` });
+  }
+  const wk = ov.status?.btcAuto?.wkAbove;
+  el.innerHTML = head + `
+    <div class="ewphase ${phase}"><b>${title}</b><div>${what}</div></div>
+    <p class="verdictline">👉 ${todo}</p>
+    ${wk ? '<p class="verdictline">✅ Nến tuần gần nhất đã đóng trên giá vốn chung: dấu hiệu xác nhận đáy.</p>' : ''}
+    ${buy}
+    <div class="ewlist">${rows}</div>
+    <p class="muted small">Đợt giảm từ đỉnh ${ovPx(a.top)} (${ovDm(a.topT)}) xuống đáy ${ovPx(a.low)} (${ovDm(a.lowT)}): ${ovPct(ovDist(a.low, a.top))}.
+      Fib thang log. Mọi mức tự tính lại theo giá trực tiếp (30 giây) và nến ngày Binance (10 phút): có đáy mới thì Fib hạ theo, giá vốn chung đổi thì vùng mua dịch theo.
+      Bot Telegram dùng cùng công thức và báo khi giá chạm mức.</p>`;
 }
 
 // ---------- Thị trường ----------

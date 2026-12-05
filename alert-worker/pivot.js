@@ -91,7 +91,7 @@ async function fetchLevels(getJson, host, coin, now) {
 }
 
 // Gọi mỗi phút. Trả về nội dung tin nhắn (hoặc '' nếu không có mức nào bị chạm).
-export async function pivotCheck({ storage, getJson, host, coins, end, frames, names, site, refreshLimit = 4 }) {
+export async function pivotCheck({ storage, getJson, host, coins, end, frames, names, site, refreshLimit = 4, ranges: exact = {} }) {
   if (!host) return '';
   const today = new Date(end).toISOString().slice(0, 10);
   const lv = (await storage.get('pivot:levels')) || {};
@@ -106,7 +106,9 @@ export async function pivotCheck({ storage, getJson, host, coins, end, frames, n
 
   // 2) Giá cao/thấp/hiện tại trong ~1 phút gần nhất.
   const ranges = {};
-  const spot = coins.filter((c) => c !== 'XAU');
+  // Giá đúng phút vừa qua do worker tính từ lệnh khớp (phủ kín từng phút); coin nào thiếu mới lấy ticker 1 phút.
+  for (const c of coins) if (exact[c]?.low > 0 && exact[c].high > 0 && exact[c].last > 0) ranges[c] = exact[c];
+  const spot = coins.filter((c) => c !== 'XAU' && !ranges[c]);
   if (spot.length) try {
     const list = await getJson(`${host}/api/v3/ticker?windowSize=1m&type=MINI&symbols=${encodeURIComponent(JSON.stringify(spot.map((c) => c + 'USDT')))}`);
     // Phút không có lệnh khớp nào thì Binance trả giá = 0: bỏ qua coin đó (coi như giá đứng yên).

@@ -32,15 +32,22 @@ NEWS_REMIND = "1" # 1 = nhắc trước 30 phút khi có tin Mỹ mạnh (CPI, v
 # Theo dõi kịch bản sóng Elliott BTC: "W0,W1,W2,W3" = đỉnh đầu sóng C, đáy sóng 1, đỉnh sóng 2, đáy sóng 3 (giá Binance).
 # Số thứ 5 (tùy chọn) = đỉnh sóng 4 nhỏ của cách đếm phụ "sóng C đã xong ở W3": vượt mức này bot báo sớm.
 # Đổi 4 số đầu là bot theo dõi lại từ đầu. Đặt "0" để tắt.
-ELLIOTT_BTC = "87395.67,75736.38,81196.01,55130,66132"
+# "auto" = Fib tự động của đợt giảm từ đỉnh chu kỳ: đỉnh/đáy tự cập nhật theo giá, báo đáy mới và khi hồi chạm từng mức Fib,
+#   kèm tóm tắt 7:01 sáng. Cách đếm đặt tay cũ (đã sai hướng xuống ngày 4/12/2026): "87395.67,75736.38,81196.01,55130,66132"
+ELLIOTT_BTC = "auto"
 # Kế hoạch danh mục: "COIN:sell|keep:mức,...:mức_cắt;..." (giá Binance USDT). Đặt "0" để tắt.
 #   sell = coin yếu, bán khi hồi lên từng vùng rồi chuyển sang BTC; mức cắt = nến ngày đóng dưới thì bán luôn.
 #   keep = coin giữ, mua DCA từng phần nhỏ ở các vùng; mức cắt = nến tuần đóng dưới thì cắt chuyển BTC.
 #   Bán xong coin nào thì xóa coin đó khỏi danh sách rồi chạy lại: npx wrangler deploy
-PLAN = "APT:sell:0.41,0.46:0.325;OP:sell:0.078,0.085:0.062;FET:sell:0.118,0.132:0.1005;LDO:keep:0.21,0.19,0.175:0.155;ARB:keep:0.1,0.09,0.083:0.0705;TIA:keep:0.3,0.27,0.245:0.22"
+# "auto:COIN:sell|keep,..." = mức tự động theo Pivot tháng, tự tính lại đầu mỗi tháng và đi theo giá (xem altauto.js).
+#   Bản đặt tay cũ: "APT:sell:0.41,0.46:0.325;OP:sell:0.078,0.085:0.062;FET:sell:0.118,0.132:0.1005;LDO:keep:0.21,0.19,0.175:0.155;ARB:keep:0.1,0.09,0.083:0.0705;TIA:keep:0.3,0.27,0.245:0.22"
+#   FET đã bán (5/12/2026) nên bỏ khỏi danh sách.
+PLAN = "auto:APT:sell,OP:sell,LDO:keep,ARB:keep,TIA:keep"
 # Kế hoạch mua BTC từng phần bằng USDT bán altcoin: "vùng1,vùng2,vùng3:mức_xác_nhận". Đặt "0" để tắt.
 #   Chạm vùng nào nhắc mua phần đó; nến tuần đóng trên mức xác nhận (đáy sóng C có thể đã xong) thì nhắc mua nốt.
-BTC_BUY = "55500,51500,48000,42600:66132"
+# "auto" = vùng mua theo MVRV (giá vốn chung × 0.9 / 0.8 / 0.75 / 0.69 / 0.62 / 0.56), tự cập nhật mỗi ngày theo giá vốn.
+#   Xác nhận: nến tuần đóng trên giá vốn chung, rồi MVRV giữ trên 1 suốt 30 ngày. Bản đặt tay cũ: "55500,51500,48000,42600:66132"
+BTC_BUY = "auto"
 # Cảnh báo MVRV (giá ÷ giá vốn trung bình): "mức_gom,...:mức_chốt_lời,...". Đặt "0" để tắt.
 #   Kèm cảnh báo phân kỳ: giá lập đỉnh 365 ngày nhưng MVRV thấp hơn đỉnh trước (tay to xả dần).
 MVRV_ALERT = "1,0.9,0.8:1.8,1.9,2,2.1,2.2,2.3,2.4,2.5"

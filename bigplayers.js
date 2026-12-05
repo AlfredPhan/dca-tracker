@@ -101,8 +101,11 @@ function bigCost(w, btc, sig) {
   }
   const sth = bpLast(s.sth)?.[1];
   if (sth && btc) sig.push({ name: 'Tay mới', score: 0, text: btc < sth ? `Đang lỗ trung bình ${bpPct((btc / sth - 1) * 100, 0)}: giá hồi lên ${BP_FMT(sth)} dễ gặp lực bán hòa vốn.` : `Đang lãi: giá vốn tay mới ${BP_FMT(sth)} thành hỗ trợ.` });
-  const plan = typeof ov !== 'undefined' ? ov.status?.btcBuy : null;
-  const planTxt = plan ? `<p class="hint">Vùng mua BTC của bạn: ${plan.levels.map(BP_FMT).join(' · ')}. So với giá vốn toàn thị trường ${BP_FMT(real)} và tay lâu năm ${BP_FMT(bpLast(s.lth)?.[1])}: các vùng mua nằm quanh nơi tay to hay gom.</p>` : '';
+  // Vùng mua BTC tự động (autoplan.js) = giá vốn chung × hệ số MVRV.
+  // Bot chạy BTC_BUY đặt tay thì dùng mức của bot.
+  const manual = typeof ov !== 'undefined' ? ov.status?.btcBuy : null;
+  const plan = manual || (typeof AP_BUY !== 'undefined' && real ? { levels: AP_BUY.map((z) => real * z.m) } : null);
+  const planTxt = plan ? `<p class="hint">Vùng mua BTC của bạn${manual ? '' : ' (tự cập nhật)'}: ${plan.levels.map(BP_FMT).join(' · ')}. So với giá vốn toàn thị trường ${BP_FMT(real)} và tay lâu năm ${BP_FMT(bpLast(s.lth)?.[1])}: các vùng mua nằm quanh nơi tay to hay gom.</p>` : '';
   return `<h2>💰 Giá vốn các nhóm <span class="muted small">(vùng chốt lời, kháng cự, hỗ trợ của tay to)</span></h2>
     ${zone}<div class="ewlist">${html}</div>${planTxt}
     <p class="muted small">Giá vốn = giá BTC lúc mỗi đồng coin được chuyển lần cuối trên blockchain, tính trung bình theo nhóm. Tay mới, tay lâu năm, True Market Mean: BGeometrics (gói miễn phí, trễ khoảng 7 ngày). Giá vốn toàn thị trường và MVRV: Coin Metrics, mới tới hôm qua.</p>`;
@@ -160,9 +163,11 @@ const MVRV_STAGES = [
 function mvrvPlan(s, btc) {
   const steps = MVRV_STAGES.map(([name, cond, tip], i) => `<div class="mvstep ${i + 1 === s.stage ? 'on' : i + 1 < s.stage ? 'done' : ''}">
     <b>${i + 1}. ${name}</b><small>${cond}</small><span>${tip}</span></div>`).join('');
-  const plan = typeof ov !== 'undefined' ? ov.status?.btcBuy : null;
-  const parts = plan ? `<p class="hint">Kế hoạch mua BTC của bạn theo MVRV: ${plan.levels.map((p, i) =>
-    `phần ${i + 1} <b>${BP_FMT(p)}</b> (MVRV ${(p / s.real).toFixed(2)})`).join(' · ')}${plan.chase ? ` · nến tuần trên <b>${BP_FMT(plan.chase)}</b> thì mua nốt` : ''}.</p>` : '';
+  const manual = typeof ov !== 'undefined' ? ov.status?.btcBuy : null;
+  const parts = manual ? `<p class="hint">Kế hoạch mua BTC của bạn theo MVRV: ${manual.levels.map((p, i) =>
+    `phần ${i + 1} <b>${BP_FMT(p)}</b> (MVRV ${(p / s.real).toFixed(2)})`).join(' · ')}${manual.chase ? ` · nến tuần trên <b>${BP_FMT(manual.chase)}</b> thì mua nốt` : ''}.</p>`
+    : typeof AP_BUY !== 'undefined' ? `<p class="hint">Kế hoạch mua BTC của bạn theo MVRV (tự dịch theo giá vốn chung mỗi ngày): ${AP_BUY.map((z, i) =>
+    `phần ${i + 1} <b>${BP_FMT(s.real * z.m)}</b> (MVRV ${z.m})`).join(' · ')} · nến tuần đóng trên giá vốn chung <b>${BP_FMT(s.real)}</b> = xác nhận đáy.</p>` : '';
   return `<h3 class="small">🧭 Kế hoạch theo MVRV · đang ở <b>giai đoạn ${s.stage}</b></h3>
     <div class="mvsteps">${steps}</div>
     <p class="hint">Chu kỳ này (từ đỉnh 10/2025): MVRV đóng cửa thấp nhất <b>${s.cycMin.mvrv.toFixed(2)}</b> ngày ${bpDate(s.cycMin.d)} ·
