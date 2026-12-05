@@ -3,7 +3,8 @@
 //   Giá giảm tới MVRV mức gom  -> vùng tay to gom trong lịch sử (đáy 2015: 0.56, 2018: 0.69, 2022: 0.75).
 //   Giá tăng tới MVRV mức chốt -> vùng tay to chốt lời (đỉnh 11/2021: 2.85, 3/2024: 2.75, 10/2025: 2.29).
 //   Phân kỳ: giá đóng cửa ngày cao nhất 365 ngày nhưng MVRV thấp hơn đỉnh MVRV trước đó -> tay to có thể đang xả dần.
-// Giá vốn trung bình (Realized Price) lấy từ Coin Metrics Community API, mỗi ngày 1 lần lúc 11:00 sáng giờ VN.
+// Giá vốn trung bình (Realized Price) lấy từ Coin Metrics Community API: số ngày hôm qua (giờ UTC) thường có lúc 02:00–03:30 UTC,
+// nên từ 02:00 UTC (9:00 sáng giờ VN) bot thử lấy, chưa có thì thử lại mỗi 20 phút cho tới khi có.
 
 const KEY = 'mvrv:btc';
 const DAY = 86400e3;
@@ -24,10 +25,9 @@ export function parseMvrv(s) {
   return buy.length || sell.length ? { buy, sell } : null;
 }
 
-// 400 ngày gần nhất: giá vốn hôm qua + dữ liệu để kiểm tra phân kỳ.
-async function loadCm(end) {
-  const start = new Date(end - 400 * DAY).toISOString().slice(0, 10);
-  const res = await fetch(`${CM}?assets=btc&metrics=CapMVRVCur,PriceUSD&frequency=1d&start_time=${start}&page_size=1000`);
+// Toàn bộ lịch sử (từ 2010): giá vốn mới nhất, đỉnh chu kỳ (giá đóng cửa cao nhất lịch sử) và dữ liệu kiểm tra phân kỳ.
+async function loadCm() {
+  const res = await fetch(`${CM}?assets=btc&metrics=CapMVRVCur,PriceUSD&frequency=1d&start_time=2010-07-18&page_size=10000`);
   if (!res.ok) throw new Error('Coin Metrics HTTP ' + res.status);
   const rows = ((await res.json()).data || []).map((r) => ({ d: r.time.slice(0, 10), p: +r.PriceUSD, m: +r.CapMVRVCur })).filter((r) => r.p > 0 && r.m > 0);
   if (!rows.length) throw new Error('Coin Metrics: không có dữ liệu');
@@ -50,16 +50,20 @@ export function divergence(rows) {
 //   2 = thủng giá vốn (MVRV < 1): bắt đầu vùng tạo đáy.
 //   3 = vùng đáy lịch sử (MVRV < 0.9): đáy thật 2015/2018/2022 ở 0.56–0.75, giá nằm vùng 0.8–1 khoảng 100–230 ngày.
 //   4 = xác nhận đáy: sau ít nhất 30 ngày dưới 1, MVRV quay lại và giữ trên 1 suốt 30 ngày (giống 5/2019, 2/2023).
+//       Đã quay lại trên 1 nhưng chưa giữ đủ 30 ngày: vẫn là giai đoạn 4, đang chờ xác nhận (wait = true).
+//   Chu kỳ tính từ đỉnh giá đóng cửa cao nhất lịch sử (rows phải có đủ lịch sử).
 //       Kiểm tra lịch sử: giữ 7 hay 14 ngày từng báo sai (7/2015, 8/2022); giữ 30 ngày thì sau khi báo giá chỉ giảm thêm 2–7% (trừ 2012).
 export function mvrvPhase(rows) {
   const iTop = rows.reduce((b, r, i) => (r.p > rows[b].p ? i : b), 0);
   const cyc = rows.slice(iTop);
   const below = cyc.filter((r) => r.m < 1).length;
   const last = rows[rows.length - 1], prev = rows[rows.length - 2] || last;
-  const held = rows.slice(-30).every((r) => r.m >= 1);
-  const stage = below >= 30 && held ? 4 : last.m < 0.9 ? 3 : last.m < 1 ? 2 : 1;
+  let heldDays = 0;
+  for (let i = rows.length - 1; i >= 0 && rows[i].m >= 1; i--) heldDays++;
+  const held = heldDays >= 30;
+  const stage = below >= 30 && held ? 4 : last.m < 0.9 ? 3 : last.m < 1 ? 2 : below >= 30 ? 4 : 1;
   return {
-    stage, below, last, prev,
+    stage, wait: stage === 4 && !held, heldDays, below, last, prev,
     broke: last.m < 1 && prev.m >= 1,
     deep: last.m < 0.9 && prev.m >= 0.9,
     back: below >= 30 && last.m >= 1 && prev.m < 1,
@@ -85,19 +89,24 @@ export async function mvrvCheck({ storage, getJson, host, end, cfgStr, ranges, s
   cfg.buy = cfg.buy.filter((L) => !skipBuy.includes(L));
   const out = [];
   let st = await storage.get(KEY);
-  const fresh = !st || st.sig !== cfgStr;
-  if (fresh) st = { sig: cfgStr, sent: {}, real: 0, realAt: 0 };
+  // Chưa lấy được giá vốn lần nào (VD lần đầu Coin Metrics lỗi) cũng tính là bắt đầu: lần lấy được đầu tiên sẽ gửi tin bắt đầu theo dõi
+  // và đánh dấu các mức đã vượt qua sẵn, không báo nhầm. Giữ realTry để không gọi Coin Metrics liên tục khi đang lỗi.
+  const fresh = !st || st.sig !== cfgStr || !st.real;
+  if (fresh) st = { sig: cfgStr, sent: {}, real: 0, realAt: 0, realTry: st?.sig === cfgStr ? st.realTry : 0 };
 
-  // Cập nhật giá vốn mỗi ngày lúc 04:00 UTC (Coin Metrics có số ngày hôm qua khoảng 02:00–03:30 UTC), hoặc khi chưa có.
-  if (!st.real || end % DAY === 4 * 3600e3 || end - st.realAt > 2 * DAY) {
+  // Cập nhật giá vốn: chưa có số của ngày hôm qua (giờ UTC) thì từ 02:00 UTC thử lấy, lỗi hoặc chưa có thì thử lại sau 20 phút.
+  const want = new Date(end - DAY).toISOString().slice(0, 10);
+  const due = !st.real || (!(st.realDay >= want) && end % DAY >= 2 * 3600e3);
+  if (due && end - (st.realTry || 0) >= (st.real ? 20 : 5) * 60e3) {
+    st.realTry = end;
     try {
-      const rows = await loadCm(end);
+      const rows = await loadCm();
       const last = rows[rows.length - 1];
       const isNew = last.d !== st.realDay;
       st.real = last.p / last.m; st.realAt = end; st.realDay = last.d;
       // Giai đoạn kế hoạch MVRV theo nến ngày vừa có số.
       const ph = mvrvPhase(rows);
-      st.stage = ph.stage; st.below = ph.below;
+      st.stage = ph.stage; st.wait = ph.wait; st.below = ph.below;
       if (isNew && !fresh) {
         // MVRV hay cắt qua lại mức 1 nhiều lần trong vài ngày (VD 2022): mỗi loại tin tối đa 1 lần mỗi 30 ngày.
         st.evAt ||= {};
@@ -114,8 +123,9 @@ export async function mvrvCheck({ storage, getJson, host, end, cfgStr, ranges, s
         out.push(`${HEAD}\n⚠️ <b>Giá lập đỉnh mới nhưng MVRV thấp hơn</b>: BTC đóng cửa ${fmt(dv.last.p)} (cao nhất 365 ngày), MVRV ${dv.last.m.toFixed(2)} thấp hơn mức ${dv.top.m.toFixed(2)} ngày ${dv.top.d.slice(8, 10)}/${dv.top.d.slice(5, 7)}.\n` +
           `Tay to có thể đang <b>chốt lời dần</b>. Kiểm tra lịch sử 2016–2025: tín hiệu xuất hiện trước đỉnh 4/2021, 11/2021 và 10/2025, nhưng có lần báo <b>sớm vài tháng</b> (giá còn tăng tiếp). Nên chốt lời <b>từng phần</b>, không bán hết một lần.`);
       }
-    } catch (e) { console.log('mvrv cm', e.message); if (!st.real) { await storage.put(KEY, st); return out; } }
+    } catch (e) { console.log('mvrv cm', e.message); }
   }
+  if (!st.real) { await storage.put(KEY, st); return out; } // chưa lấy được giá vốn lần nào: chờ lần thử sau
 
   // Giá đúng phút vừa qua (worker tính từ lệnh khớp, phủ kín từng phút); thiếu thì lấy ticker 1 phút.
   const t = ranges?.BTC ? { lowPrice: ranges.BTC.low, highPrice: ranges.BTC.high, lastPrice: ranges.BTC.last } : await getJson(`${host}/api/v3/ticker?windowSize=1m&type=MINI&symbol=BTCUSDT`);
@@ -131,7 +141,7 @@ export async function mvrvCheck({ storage, getJson, host, end, cfgStr, ranges, s
       (cfg.buy.length ? `🟢 Vùng gom: ${cfg.buy.map((L) => `MVRV ${L} ≈ ${fmt(st.real * L)}`).join(' · ')}\n` : '') +
       (cfg.sell.length ? `🔴 Vùng chốt lời: ${cfg.sell.map((L) => `MVRV ${L} ≈ ${fmt(st.real * L)}`).join(' · ')}\n` : '') +
       `⚠️ Báo thêm khi giá lập đỉnh mới nhưng MVRV thấp hơn (tay to xả dần).\n\n` +
-      `<b>Kế hoạch theo MVRV</b> (nến ngày), hiện ở <b>giai đoạn ${st.stage || 1}</b>:\n` +
+      `<b>Kế hoạch theo MVRV</b> (nến ngày), hiện ở <b>giai đoạn ${st.stage || 1}${st.wait ? ' (chờ xác nhận)' : ''}</b>:\n` +
       `1️⃣ Trên 1: đỡ giá giai đoạn đầu (2014, 2018 đỡ ở 1.1–1.3 nhiều lần rồi vẫn thủng)\n` +
       `2️⃣ Đóng cửa dưới 1: thủng giá vốn, bắt đầu vùng tạo đáy\n` +
       `3️⃣ Dưới 0.9: vùng đáy lịch sử (0.75–0.9 ≈ ${fmt(st.real * 0.75)}–${fmt(st.real * 0.9)})\n` +
@@ -157,7 +167,7 @@ export async function mvrvCheck({ storage, getJson, host, end, cfgStr, ranges, s
     if (high >= p) {
       st.sent[k] = 1;
       lines.push(`🔴 BTC lên <b>MVRV ${L}</b> ≈ ${fmt(p)}: giá gấp ${L} lần giá vốn trung bình, người giữ đang lãi lớn.\n${sellNote(L)}\n` +
-        `<i>Đỉnh MVRV thấp dần: 3.96 (2021) → 2.75 (2024) → 2.41 (2025).</i>`);
+        `<i>MVRV cao nhất mỗi đỉnh thấp dần: 3.96 (2021) → 2.78 (2024) → 2.41 (2025).</i>`);
     }
   }
   if (lines.length) out.push(`${HEAD}\n${lines.join('\n\n')}\n<i>Giá vốn trung bình ${fmt(st.real)} (Coin Metrics)</i>`);

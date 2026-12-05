@@ -9,11 +9,16 @@
 import { rsiSeries } from './elliott.js';
 import { computeLevels } from './pivot.js';
 import { hashData, hashLine } from './hashribbons.js';
+import { mvrvPhase } from './mvrv.js';
 
 const DAY = 864e5;
 const MON = 30.44 * DAY;
 const CM = 'https://community-api.coinmetrics.io/v4/timeseries/asset-metrics';
-const HALVING = Date.UTC(2024, 3, 20), TOP = Date.UTC(2025, 9, 6), NEXT_HALVING = Date.UTC(2028, 3, 15);
+const HALVING = Date.UTC(2024, 3, 20), NEXT_HALVING = Date.UTC(2028, 3, 15); // ngày halving 2028 là ước tính
+// Đỉnh → đáy của các chu kỳ trước (giá đóng cửa ngày, Coin Metrics), giống bảng CYCLES trên web (bigplayers.js).
+const PAST_CYCLES = [['2013-12-04', '2015-01-14'], ['2017-12-16', '2018-12-15'], ['2021-11-08', '2022-11-09']];
+const LAGS = PAST_CYCLES.map(([a, b]) => (Date.parse(b) - Date.parse(a)) / MON);
+const LAG = { lo: Math.min(...LAGS), hi: Math.max(...LAGS) };
 const fmt = (p) => '$' + Math.round(p).toLocaleString('en-US');
 const pct = (a, b) => { const v = (a / b - 1) * 100; return `${v >= 0 ? '+' : ''}${v.toFixed(1)}%`; };
 const dm = (t) => { const d = new Date(t); return `${String(d.getUTCDate()).padStart(2, '0')}/${String(d.getUTCMonth() + 1).padStart(2, '0')}`; };
@@ -75,32 +80,51 @@ function pivotLines(label, lv, price) {
     `    S1 ${fmt(lv.S1)} · S2 ${fmt(lv.S2)} · S3 ${fmt(lv.S3)}`;
 }
 
-function cycleLines(t) {
-  const fromTop = (t - TOP) / MON, toH = (NEXT_HALVING - t) / MON;
+// Đỉnh chu kỳ tự tính: giá đóng cửa cao nhất từ halving 4/2024 (rows: chuỗi Coin Metrics { d, p }), giống web.
+function cycleTop(rows) {
+  const r = (rows || []).filter((x) => Date.parse(x.d) >= HALVING);
+  return r.length ? r.reduce((a, b) => (b.p > a.p ? b : a)) : null;
+}
+
+// ph: giai đoạn MVRV (mvrv.js mvrvPhase). Qua khung đáy lịch sử chỉ nói "tích lũy, hồi phục" khi MVRV đã xác nhận đáy.
+function cycleLines(t, top, ph) {
+  if (!top) return '⏳ Chu kỳ: chưa lấy được dữ liệu Coin Metrics để tìm đỉnh chu kỳ.';
+  const fromTop = (t - Date.parse(top.d)) / MON, toH = (NEXT_HALVING - t) / MON;
+  const zLo = Math.round(LAG.lo), zHi = Math.ceil(LAG.hi);
   const note = t >= NEXT_HALVING
     ? 'Đã qua halving: lịch sử đỉnh chu kỳ đến 12–18 tháng sau halving.'
-    : fromTop < 12 ? 'Đang trong nhịp giảm sau đỉnh. Ba chu kỳ trước đáy đến sau 12–13.5 tháng.'
-    : fromTop <= 14.5 ? 'Đang trong <b>khung đáy lịch sử</b> (12–14 tháng sau đỉnh).'
-    : 'Giai đoạn tích lũy, hồi phục trước halving.';
-  return `⏳ Chu kỳ: tháng thứ <b>${fromTop.toFixed(1)}</b> sau đỉnh 10/2025 · tháng thứ ${((t - HALVING) / MON).toFixed(1)} sau halving 4/2024` +
+    : fromTop < zLo ? `Đang trong nhịp giảm sau đỉnh. Ba chu kỳ trước đáy đến sau ${LAG.lo.toFixed(1)}–${LAG.hi.toFixed(1)} tháng.`
+    : fromTop <= zHi ? `Đang trong <b>khung đáy lịch sử</b> (${zLo}–${zHi} tháng sau đỉnh).`
+    : ph?.stage === 4 && !ph.wait ? 'Đáy đã được xác nhận theo MVRV: giai đoạn tích lũy, hồi phục trước halving.'
+    : `Đã qua khung đáy lịch sử (${zLo}–${zHi} tháng sau đỉnh) nhưng đáy <b>chưa được xác nhận</b> theo MVRV (cần ít nhất 30 ngày dưới 1, rồi giữ trên 1 suốt 30 ngày): đáy có thể còn thấp hơn.`;
+  return `⏳ Chu kỳ: tháng thứ <b>${fromTop.toFixed(1)}</b> sau đỉnh ${+top.d.slice(5, 7)}/${top.d.slice(0, 4)} (${fmt(top.p)}) · tháng thứ ${((t - HALVING) / MON).toFixed(1)} sau halving 4/2024` +
     (toH > 0 ? ` · còn ~${toH.toFixed(0)} tháng tới halving ~4/2028` : '') + `\n    ${note}`;
 }
 
-// MVRV lúc đóng nến = giá đóng cửa ÷ giá vốn chung mới nhất của Coin Metrics.
-async function mvrvLines(close) {
-  const res = await fetch(`${CM}?assets=btc&metrics=CapMVRVCur,PriceUSD&frequency=1d&start_time=2022-06-01&page_size=2000`);
+// Chuỗi MVRV + giá đóng cửa ngày của Coin Metrics (từ 2022, đủ cho MVRV và đỉnh chu kỳ từ halving 4/2024).
+async function cmRows() {
+  const res = await fetch(`${CM}?assets=btc&metrics=CapMVRVCur,PriceUSD&frequency=1d&start_time=2022-06-01&page_size=10000`);
   if (!res.ok) throw new Error('Coin Metrics HTTP ' + res.status);
   const rows = ((await res.json()).data || []).map((r) => ({ d: r.time.slice(0, 10), p: +r.PriceUSD, m: +r.CapMVRVCur })).filter((r) => r.p > 0 && r.m > 0);
   if (!rows.length) throw new Error('Coin Metrics: không có dữ liệu');
+  return rows;
+}
+
+// MVRV lúc đóng nến = giá đóng cửa ÷ giá vốn chung mới nhất của Coin Metrics.
+function mvrvLines(close, rows) {
   const last = rows[rows.length - 1], real = last.p / last.m, m = close / real;
   const zone = m < 0.9 ? '🟢 vùng đáy lịch sử' : m < 1 ? '🟢 dưới giá vốn chung, vùng gom' : m < 1.8 ? '⚪ vùng giữa (giữ, gom từng phần)'
     : m <= 2.5 ? '🔴 vùng chốt lời của kế hoạch (1.8–2.5)' : '🔴 vượt mức tối đa của kế hoạch';
   const above = m >= 1;
+  // Đếm chuỗi ngày liên tục cùng phía với MVRV lúc đóng nến. Giá đóng nến vừa cắt qua 1 (khác phía với ngày Coin Metrics mới nhất) thì báo "vừa cắt".
   let i = rows.length - 1;
   while (i >= 0 && (rows[i].m >= 1) === above) i--;
-  const from = rows[i + 1].d, days = rows.length - 1 - i;
+  const days = rows.length - 1 - i, from = days ? rows[i + 1].d : null;
+  const streak = from
+    ? `${above ? 'giữ trên 1' : 'nằm dưới 1'} liên tục ${days} ngày (từ ${from.slice(8, 10)}/${from.slice(5, 7)}/${from.slice(0, 4)})`
+    : `vừa ${above ? 'vượt lên trên 1' : 'thủng xuống dưới 1'} lúc đóng nến (ngày ${last.d.slice(8, 10)}/${last.d.slice(5, 7)} MVRV ${last.m.toFixed(2)})`;
   return `📏 MVRV: <b>${m.toFixed(2)}</b> · ${zone}\n` +
-    `    Giá vốn chung ${fmt(real)} · ${above ? 'giữ trên 1' : 'nằm dưới 1'} liên tục ${days} ngày (từ ${from.slice(8, 10)}/${from.slice(5, 7)}/${from.slice(0, 4)})\n` +
+    `    Giá vốn chung ${fmt(real)} · ${streak}\n` +
     `    Mốc gom MVRV 1 ≈ ${fmt(real)} · mốc chốt lời đầu 1.8 ≈ ${fmt(real * 1.8)}`;
 }
 
@@ -125,10 +149,11 @@ function weekReport(B, weeks, days) {
 async function monthReport(B, months, weeks, days) {
   const c = months[months.length - 1], mm = new Date(c.t);
   const lv = computeLevels(days.map((x) => [x.t, x.o, x.h, x.l, x.c]), B).m;
-  const mv = await mvrvLines(c.c).catch((e) => `📏 MVRV: không lấy được (${e.message})`);
+  const cm = await cmRows().catch((e) => e);
+  const mv = cm instanceof Error ? `📏 MVRV: không lấy được (${cm.message})` : mvrvLines(c.c, cm);
   const hl = await hashData(B).then(hashLine).catch((e) => `⛏ Hash Ribbons: không lấy được (${e.message})`);
   return [`🗓 <b>Đóng nến tháng ${mm.getUTCMonth() + 1}/${mm.getUTCFullYear()} BTC</b>`, priceLines(c),
-    rsiLine('tháng', 'tháng trước', months.map((x) => x.c)), nwLine('tháng', months, 60), mv, hl, wmaLine(weeks), cycleLines(B),
+    rsiLine('tháng', 'tháng trước', months.map((x) => x.c)), nwLine('tháng', months, 60), mv, hl, wmaLine(weeks), cycleLines(B, cm instanceof Error ? null : cycleTop(cm), cm instanceof Error ? null : mvrvPhase(cm)),
     pivotLines(`tháng ${new Date(B).getUTCMonth() + 1}`, lv, c.c)];
 }
 

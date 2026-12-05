@@ -62,7 +62,14 @@ async function realPrice(storage, end, st) {
 
 // Đỉnh và đáy của đợt giảm từ nến ngày Binance (lúc bắt đầu hoặc khi trạng thái hỏng).
 async function initRange(getJson, host, end) {
-  const k = await getJson(`${host}/api/v3/klines?symbol=BTCUSDT&interval=1d&startTime=${TOP_FROM}&limit=1000`);
+  // Binance trả tối đa 1000 nến mỗi lần: tải nối tiếp tới hôm nay.
+  let k = [], from = TOP_FROM;
+  for (let i = 0; i < 5; i++) {
+    const part = await getJson(`${host}/api/v3/klines?symbol=BTCUSDT&interval=1d&startTime=${from}&limit=1000`);
+    k = k.concat(part);
+    if (part.length < 1000) break;
+    from = part[part.length - 1][0] + DAY;
+  }
   let iTop = 0;
   k.forEach((c, i) => { if (+c[2] > +k[iTop][2]) iTop = i; });
   let iLow = iTop;

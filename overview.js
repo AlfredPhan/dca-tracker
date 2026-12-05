@@ -360,11 +360,17 @@ function renderOvMarket(btc) {
   if (typeof hrLoad === 'function') {
     const h = hrState();
     if (h) lines.push(['⛏', 'Hash Ribbons (thợ đào)', `<b class="${h.cls}">${h.txt}</b> <small class="muted">tín hiệu mạnh khi cắt lên lúc MVRV dưới 1.2 · chi tiết ở tab Tay to</small>`]);
-    else if (!ov.hrTried) { ov.hrTried = true; hrLoad().then(() => renderOverview()).catch(() => {}); }
+    // Lần đầu tải, sau đó tải lại mỗi giờ (bigplayers.js: hrRefresh), xong thì vẽ lại.
+    if (typeof hrRefresh === 'function') hrRefresh(() => renderOverview());
   }
-  if (typeof cycleState === 'function') {
-    const cs = cycleState();
-    lines.push(['⏳', 'Chu kỳ halving', `tháng thứ <b>${cs.fromTop.toFixed(1)}</b> sau đỉnh 10/2025 <small class="muted">· đáy các chu kỳ trước: 12–13.5 tháng sau đỉnh · halving sau ~4/2028</small>`]);
+  // Đỉnh, đáy chu kỳ tự tính (bigplayers.js: cycleState) từ chuỗi Coin Metrics; chưa tải xong thì bỏ qua dòng này.
+  const cs = typeof cycleState === 'function' ? cycleState() : null;
+  if (cs) {
+    const my = (d) => `${+d.slice(5, 7)}/${d.slice(0, 4)}`;
+    // Đáy tạm: giá đóng cửa thấp nhất sau đỉnh; giá đang chạy thấp hơn thì dùng giá hiện tại (giống tab Tay to).
+    const low = !cs.low ? '' : btc && btc < cs.low.p ? ` · đáy tạm ${ovPx(btc)} (giá đang chạy)`
+      : ` · đáy tạm ${ovPx(cs.low.p)} (giá đóng cửa ngày ${cs.low.d.slice(8, 10)}/${cs.low.d.slice(5, 7)})`;
+    lines.push(['⏳', 'Chu kỳ halving', `tháng thứ <b>${cs.fromTop.toFixed(1)}</b> sau đỉnh ${my(cs.top.d)} <small class="muted">· đáy các chu kỳ trước: ${CYC_LAG.txt} tháng sau đỉnh${low} · halving sau ~4/2028</small>`]);
   }
   if (ov.fng?.length) {
     const v = ov.fng[0].v, i = fngInfo(v);

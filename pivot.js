@@ -1,7 +1,7 @@
 'use strict';
-// Tab "Pivot": Pivot Point kiểu Classic (TradingView gọi là "Traditional") cho các khung ngày, tuần, tháng, năm.
+// Tab "Pivot": Pivot Point kiểu Traditional (giống TradingView) cho các khung ngày, tuần, tháng, quý, năm.
 // Nguồn: nến spot Binance. Mốc chốt nến theo giờ UTC của Binance: ngày mới lúc 7:00 sáng giờ VN,
-// tuần mới thứ Hai 7:00, tháng mới ngày 1 lúc 7:00, năm mới 1/1 lúc 7:00.
+// tuần mới thứ Hai 7:00, tháng mới ngày 1 lúc 7:00, quý mới 1/1, 1/4, 1/7, 1/10 lúc 7:00, năm mới 1/1 lúc 7:00.
 
 const PIV_API = 'https://data-api.binance.vision/api/v3';
 const PIV_COINS = ['BTC', 'ETH', 'XAU', 'ARB', 'APT', 'FET', 'OP', 'TIA', 'LDO']; // XAU = vàng
@@ -9,6 +9,7 @@ const PIV_FRAMES = [
   { key: 'd', name: 'Ngày', icon: '📅' },
   { key: 'w', name: 'Tuần', icon: '🗓' },
   { key: 'm', name: 'Tháng', icon: '📆' },
+  { key: 'q', name: 'Quý', icon: '🧭' },
   { key: 'y', name: 'Năm', icon: '🏁' },
 ];
 const PIV_PRICE_MS = 10000; // giá cập nhật mỗi 10 giây
@@ -18,7 +19,7 @@ const PIV_FAPI = 'https://fapi.binance.com/fapi/v1';
 const XAU_OFF_KEY = 'piv-xau-offset';
 
 // ---------- Phần tính toán (không đụng tới giao diện) ----------
-// Công thức Classic / Traditional, từ giá cao (H), thấp (L), đóng cửa (C) của kỳ trước.
+// Công thức Traditional (TradingView), từ giá cao (H), thấp (L), đóng cửa (C) của kỳ trước.
 function pivotLevels(H, L, C) {
   const P = (H + L + C) / 3;
   return {
@@ -38,6 +39,7 @@ function periodBounds(key, now) {
     return [s, s + 7 * DAY_MS];
   }
   if (key === 'm') return [Date.UTC(y, m, 1), Date.UTC(y, m + 1, 1)];
+  if (key === 'q') { const q = m - (m % 3); return [Date.UTC(y, q, 1), Date.UTC(y, q + 3, 1)]; }
   return [Date.UTC(y, 0, 1), Date.UTC(y + 1, 0, 1)];
 }
 
@@ -59,7 +61,18 @@ function prevYearFromMonths(months, now) {
   };
 }
 
-// Tính đủ 4 khung cho một coin từ nến ngày, tuần, tháng.
+// Quý trước: gộp 3 nến tháng của quý đó (start = mốc bắt đầu quý hiện tại).
+function prevQuarterFromMonths(months, start) {
+  const d = new Date(start), from = Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - 3, 1);
+  const ms = months.filter((k) => k[0] >= from && k[0] < start);
+  if (!ms.length) return null;
+  return {
+    open: ms[0][0], H: Math.max(...ms.map((k) => +k[2])), L: Math.min(...ms.map((k) => +k[3])),
+    C: +ms[ms.length - 1][4], months: ms.length,
+  };
+}
+
+// Tính đủ các khung cho một coin từ nến ngày, tuần, tháng.
 function computeFrames(dayK, weekK, monthK, now) {
   const out = {};
   for (const f of PIV_FRAMES) {
@@ -67,6 +80,7 @@ function computeFrames(dayK, weekK, monthK, now) {
     const base = f.key === 'd' ? prevFromCandles(dayK, start)
       : f.key === 'w' ? prevFromCandles(weekK, start)
       : f.key === 'm' ? prevFromCandles(monthK, start)
+      : f.key === 'q' ? prevQuarterFromMonths(monthK, start)
       : prevYearFromMonths(monthK, now);
     if (base) out[f.key] = { base, levels: pivotLevels(base.H, base.L, base.C), start, next };
   }
@@ -98,6 +112,7 @@ function computeGoldFrames(xau, paxg, now) {
     } else {
       const from = f.key === 'w' ? start - 7 * DAY_MS
         : f.key === 'm' ? Date.UTC(new Date(start).getUTCFullYear(), new Date(start).getUTCMonth() - 1, 1)
+        : f.key === 'q' ? Date.UTC(new Date(start).getUTCFullYear(), new Date(start).getUTCMonth() - 3, 1)
         : Date.UTC(new Date(start).getUTCFullYear() - 1, 0, 1);
       // Năm: chỉ dùng XAUUSDT khi có dữ liệu từ đầu năm (tuần đầu tháng 1), nếu không thì dùng PAXG.
       const covered = days.length && days[0][0] <= from + 7 * DAY_MS;
@@ -110,20 +125,21 @@ function computeGoldFrames(xau, paxg, now) {
 }
 
 const MAIN_LEVELS = ['R3', 'R2', 'R1', 'P', 'S1', 'S2', 'S3'];
+const ALL_LEVELS = ['R5', 'R4', ...MAIN_LEVELS, 'S4', 'S5'];
 
-// Giá đang nằm giữa hai mức nào. Trả về { code: 'S1–P', above: true/false, lower, upper }.
+// Giá đang nằm giữa hai mức nào, xét đủ R5 … S5. Trả về { code: 'S1–P', above: true/false, lower, upper }.
+// lower = hỗ trợ gần nhất (mức cao nhất ≤ giá), upper = kháng cự gần nhất (mức thấp nhất > giá).
 // Mức nhỏ hơn hoặc bằng 0 (xảy ra khi biên độ kỳ trước quá lớn so với giá) không có ý nghĩa nên bỏ qua.
 function pricePosition(levels, price) {
-  if (price >= levels.R3) return { code: 'Trên R3', above: true, lower: 'R3', upper: null };
-  if (price < levels.S3) return { code: 'Dưới S3', above: false, lower: null, upper: 'S3' };
-  for (let i = 0; i < MAIN_LEVELS.length - 1; i++) {
-    const up = MAIN_LEVELS[i], lo = MAIN_LEVELS[i + 1];
-    if (price < levels[up] && price >= levels[lo]) {
-      if (levels[lo] <= 0) return { code: `Dưới ${up}`, above: price >= levels.P, lower: null, upper: up };
-      return { code: `${lo}–${up}`, above: price >= levels.P, lower: lo, upper: up };
-    }
+  const names = ALL_LEVELS.filter((n) => levels[n] > 0);
+  let lower = null, upper = null;
+  for (const n of names) {
+    if (levels[n] <= price) { if (!lower || levels[n] > levels[lower]) lower = n; }
+    else if (!upper || levels[n] < levels[upper]) upper = n;
   }
-  return { code: '—', above: price >= levels.P };
+  const above = price >= levels.P;
+  const code = lower && upper ? `${lower}–${upper}` : lower ? `Trên ${lower}` : upper ? `Dưới ${upper}` : '—';
+  return { code, above, lower, upper };
 }
 
 // Vùng hội tụ: các mức của nhiều khung nằm sát nhau (cách nhau không quá tol, mặc định 0.6%).
@@ -148,7 +164,7 @@ function confluences(frames, price, tol = 0.006, range = 0.15) {
 }
 
 // Độ mạnh của một vùng: khung lớn nặng ký hơn; cộng 1 điểm nếu vùng chứa số tròn (VD BTC 60,000, ETH 2,000, ARB 0.1).
-const ZONE_WEIGHT = { d: 1, w: 2, m: 3, y: 4 };
+const ZONE_WEIGHT = { d: 1, w: 2, m: 3, q: 4, y: 5 };
 function roundIn(lo, hi, price) {
   const step = Math.pow(10, Math.floor(Math.log10(price))) / 2;
   const r = Math.round(((lo + hi) / 2) / step) * step;
@@ -296,6 +312,8 @@ function frameTitle(key, fr) {
   if (key === 'd') return [`Ngày ${dm(fr.start)}`, `tính từ phiên ${dm(b)}`];
   if (key === 'w') return [`Tuần ${dm(fr.start)} – ${dm(fr.next - DAY_MS)}`, `tính từ tuần ${dm(b)} – ${dm(b + 6 * DAY_MS)}`];
   if (key === 'm') return [`Tháng ${my(fr.start)}`, `tính từ tháng ${my(b)}`];
+  const qy = (ms) => { const d = new Date(ms); return `${Math.floor(d.getUTCMonth() / 3) + 1}/${d.getUTCFullYear()}`; };
+  if (key === 'q') return [`Quý ${qy(fr.start)}`, `tính từ quý ${qy(b)}${fr.base.months < 3 ? ` (${fr.base.months} tháng có dữ liệu)` : ''}`];
   return [`Năm ${new Date(fr.start).getUTCFullYear()}`, `tính từ năm ${new Date(b).getUTCFullYear()}${fr.base.months < 12 ? ` (${fr.base.months} tháng có dữ liệu)` : ''}`];
 }
 
@@ -337,9 +355,8 @@ function renderPivotDetail() {
     const fr = d.frames[f.key];
     if (!fr) return '';
     const L = fr.levels, pos = pricePosition(L, price);
-    const sup = pos.lower ? `${pos.lower} ${pivFmt(L[pos.lower])} (${pivDist(L[pos.lower], price)})`
-      : price < L.S3 && L.S4 > 0 ? `S4 ${pivFmt(L.S4)} (${pivDist(L.S4, price)})` : 'không còn mức Pivot bên dưới';
-    const res = pos.upper ? `${pos.upper} ${pivFmt(L[pos.upper])} (${pivDist(L[pos.upper], price)})` : `R4 ${pivFmt(L.R4)} (${pivDist(L.R4, price)})`;
+    const sup = pos.lower ? `${pos.lower} ${pivFmt(L[pos.lower])} (${pivDist(L[pos.lower], price)})` : 'không còn mức Pivot bên dưới';
+    const res = pos.upper ? `${pos.upper} ${pivFmt(L[pos.upper])} (${pivDist(L[pos.upper], price)})` : 'không còn mức Pivot bên trên';
     return `<div class="light"><span class="dot">${pos.above ? '🟢' : '🔴'}</span>
       <span class="what">${f.icon} ${f.name}</span>
       <span class="state ${pos.above ? 'up' : 'down'}">${pos.above ? 'TRÊN P' : 'DƯỚI P'}</span>
@@ -376,7 +393,7 @@ function renderPivotDetail() {
   }).join('');
 
   // Luôn hiện cả hai phía: 2 vùng kháng cự gần nhất phía trên, 2 vùng hỗ trợ gần nhất phía dưới.
-  // Ưu tiên vùng hội tụ (≥2 khung); phía nào không có thì lấy mức đơn của khung tuần/tháng/năm gần nhất.
+  // Ưu tiên vùng hội tụ (≥2 khung); phía nào không có thì lấy mức đơn của khung tuần/tháng/quý/năm gần nhất.
   const conf = confluences(d.frames, price).map((g) => ({ ...g, score: zoneScore(g.items, g.lo, g.hi, price) }));
   const singles = [];
   for (const f of PIV_FRAMES.filter((x) => x.key !== 'd')) {
@@ -418,8 +435,8 @@ function renderPivotDetail() {
     <div class="card">
       <h2>🎯 Vùng hội tụ <span class="muted small">(nhiều khung trùng nhau, thường mạnh hơn)</span></h2>
       <div class="lights">${confHtml}</div>
-      <p class="muted small">🎯 = vùng hội tụ: mức của 2 khung trở lên cách nhau không quá 0.6%. 📍 = mức đơn của khung tuần/tháng/năm (khi phía đó không có vùng hội tụ).
-        ★ càng nhiều càng mạnh: khung lớn nặng ký hơn (ngày 1, tuần 2, tháng 3, năm 4 điểm), cộng thêm nếu vùng chứa số tròn như 60,000 hay 2,000 (nơi nhiều người đặt lệnh).</p>
+      <p class="muted small">🎯 = vùng hội tụ: mức của 2 khung trở lên cách nhau không quá 0.6%. 📍 = mức đơn của khung tuần/tháng/quý/năm (khi phía đó không có vùng hội tụ).
+        ★ càng nhiều càng mạnh: khung lớn nặng ký hơn (ngày 1, tuần 2, tháng 3, quý 4, năm 5 điểm), cộng thêm nếu vùng chứa số tròn như 60,000 hay 2,000 (nơi nhiều người đặt lệnh).</p>
     </div>
     <div class="pvgrid">${ladders}</div>`;
 }

@@ -10,7 +10,7 @@
   <meta name="theme-color" content="#f5f6f8" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#181c22" media="(prefers-color-scheme: dark)">
   <title>Altcoin DCA Tracker</title>
-  <link rel="stylesheet" href="style.css?v=202612052100">
+  <link rel="stylesheet" href="style.css?v=202612052300">
 </head>
 <body>
   <header class="topbar">
@@ -262,7 +262,7 @@
 
   <main id="tab-pivot" hidden>
     <section class="card" id="pvPick">
-      <div class="row between"><h2>📐 Pivot Point <span class="muted small">(Classic, giống "Traditional" trên TradingView)</span></h2>
+      <div class="row between"><h2>📐 Pivot Point <span class="muted small">(kiểu "Traditional" trên TradingView)</span></h2>
         <span id="pvTime" class="muted small"></span></div>
       <div id="pvChips" class="chips"></div>
       <div id="pvOverview" style="margin-top:10px"><span class="muted small">Đang tải…</span></div>
@@ -287,10 +287,10 @@
       <summary>📖 Cách đọc Pivot Point</summary>
       <div class="pvguide">
         <p><b>P</b> (điểm xoay) = (Cao + Thấp + Đóng cửa của kỳ trước) ÷ 3. Giá <b>trên P</b> thì phe mua chiếm ưu thế, <b>dưới P</b> thì phe bán chiếm ưu thế.</p>
-        <p><b>R1, R2, R3</b> là các mức kháng cự phía trên, <b>S1, S2, S3</b> là các mức hỗ trợ phía dưới. Mức nằm <b>dưới</b> giá là hỗ trợ, nằm <b>trên</b> giá là kháng cự; khi bị phá qua, mức đó đổi vai (hỗ trợ cũ thành kháng cự mới và ngược lại).</p>
+        <p><b>R1, R2, R3</b> là các mức kháng cự phía trên, <b>S1, S2, S3</b> là các mức hỗ trợ phía dưới (giá vượt quá R3 hoặc S3 thì xem thêm R4, R5 hoặc S4, S5). Mức nằm <b>dưới</b> giá là hỗ trợ, nằm <b>trên</b> giá là kháng cự; khi bị phá qua, mức đó đổi vai (hỗ trợ cũ thành kháng cự mới và ngược lại).</p>
         <p>Chỉ tính là <b>thủng</b> khi <b>nến đóng cửa</b> qua mức đó, không tính râu nến. Thủng một mức thì giá thường hướng tới mức kế tiếp.</p>
-        <p><b>Khung càng lớn càng mạnh:</b> Ngày cho giao dịch trong ngày, Tuần cho vài ngày đến vài tuần, Tháng và Năm cho DCA và giữ dài hạn. Vùng <b>🎯 hội tụ</b> (nhiều khung trùng nhau) thường mạnh nhất.</p>
-        <p>Kỳ mới bắt đầu theo giờ chốt nến của Binance: ngày mới lúc <b>7:00 sáng</b> giờ Việt Nam, tuần mới sáng <b>thứ Hai</b>, tháng mới ngày <b>1</b>, năm mới ngày <b>1/1</b>. Web tự tính lại khi sang kỳ mới.</p>
+        <p><b>Khung càng lớn càng mạnh:</b> Ngày cho giao dịch trong ngày, Tuần cho vài ngày đến vài tuần, Tháng, Quý và Năm cho DCA và giữ dài hạn. Vùng <b>🎯 hội tụ</b> (nhiều khung trùng nhau) thường mạnh nhất.</p>
+        <p>Kỳ mới bắt đầu theo giờ chốt nến của Binance: ngày mới lúc <b>7:00 sáng</b> giờ Việt Nam, tuần mới sáng <b>thứ Hai</b>, tháng mới ngày <b>1</b>, quý mới ngày <b>1/1, 1/4, 1/7, 1/10</b>, năm mới ngày <b>1/1</b>. Web tự tính lại khi sang kỳ mới.</p>
         <p class="muted small">Coin: dữ liệu spot Binance. Vàng: hợp đồng XAUUSDT của Binance, bỏ nến thứ Bảy và Chủ nhật cho khớp giờ giao dịch của Exness (khung năm 2025 dùng PAXG vì XAUUSDT mới có từ 12/2025). Mức trên sàn khác có thể lệch chút ít. Tham khảo, không phải lời khuyên đầu tư.</p>
       </div>
     </details>
@@ -390,14 +390,14 @@
   </main>
 
   <footer class="muted small">Dữ liệu chỉ lưu trên trình duyệt này. Nhớ bấm “Xuất” để sao lưu. Giá lấy từ Binance.</footer>
-  <script src="app.js?v=202612052100"></script>
-  <script src="whale.js?v=202612052100"></script>
-  <script src="gold.js?v=202612052100"></script>
-  <script src="pivot.js?v=202612052100"></script>
-  <script src="market.js?v=202612052100"></script>
-  <script src="autoplan.js?v=202612052100"></script>
-  <script src="overview.js?v=202612052100"></script>
-  <script src="bigplayers.js?v=202612052100"></script>
-  <script src="sync.js?v=202612052100"></script>
+  <script src="app.js?v=202612052300"></script>
+  <script src="whale.js?v=202612052300"></script>
+  <script src="gold.js?v=202612052300"></script>
+  <script src="pivot.js?v=202612052300"></script>
+  <script src="market.js?v=202612052300"></script>
+  <script src="autoplan.js?v=202612052300"></script>
+  <script src="overview.js?v=202612052300"></script>
+  <script src="bigplayers.js?v=202612052300"></script>
+  <script src="sync.js?v=202612052300"></script>
 </body>
 </html>

@@ -30,11 +30,23 @@ const AP_PLAN = [['APT', 'sell'], ['OP', 'sell'], ['LDO', 'keep'], ['ARB', 'keep
 const ap = { btc: null, alt: {}, at: 0, p: null };
 const apK = (x) => ({ t: x[0], h: +x[2], l: +x[3], c: +x[4] });
 
+// Nến ngày BTC từ mốc tìm đỉnh tới hôm nay (Binance trả tối đa 1000 nến mỗi lần nên tải nối tiếp).
+async function apBtcDays() {
+  let from = AP_TOP_FROM, out = [];
+  for (let i = 0; i < 5; i++) {
+    const k = await getJson(`${SPOT_API}/klines?symbol=BTCUSDT&interval=1d&startTime=${from}&limit=1000`);
+    out = out.concat(k);
+    if (k.length < 1000) break;
+    from = k[k.length - 1][0] + 864e5;
+  }
+  return out;
+}
+
 function apLoad(coins) {
   const want = coins.filter((c) => !(c in ap.alt));
   if (ap.btc && !want.length && Date.now() - ap.at < 10 * 60e3) return Promise.resolve();
   if (!ap.p) ap.p = Promise.all([
-    getJson(`${SPOT_API}/klines?symbol=BTCUSDT&interval=1d&startTime=${AP_TOP_FROM}&limit=1000`).then((k) => { ap.btc = k.map(apK); }),
+    apBtcDays().then((k) => { ap.btc = k.map(apK); }),
     // Coin không có cặp USDT: ghi null để không tải lại liên tục.
     ...coins.map((c) => getJson(`${SPOT_API}/klines?symbol=${c}USDT&interval=1d&limit=100`).then((k) => { ap.alt[c] = k.map(apK); }).catch(() => { ap.alt[c] = null; })),
   ]).then(() => { ap.at = Date.now(); }).finally(() => { ap.p = null; });

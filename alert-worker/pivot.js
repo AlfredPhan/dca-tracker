@@ -1,4 +1,4 @@
-// Báo khi giá chạm mức Pivot (Classic, giống hệt tab Pivot trên web) các khung ngày, tuần, tháng, quý, năm.
+// Báo khi giá chạm mức Pivot (kiểu Traditional của TradingView, giống hệt tab Pivot trên web) các khung ngày, tuần, tháng, quý, năm.
 // Mức được tính từ nến ngày Binance: nến tuần/tháng/năm = gộp các nến ngày trong kỳ (cùng H/L/C với nến Binance).
 // Vàng (XAU): hợp đồng XAUUSDT (Bybit), bỏ nến thứ Bảy/Chủ nhật cho khớp giờ Exness; khung năm dùng PAXG nếu XAUUSDT chưa đủ lịch sử.
 

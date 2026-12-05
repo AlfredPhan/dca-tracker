@@ -62,11 +62,11 @@ function bigVerdict(sig, whales) {
 
 // ---------- 2. Giá vốn các nhóm ----------
 function bigCost(w, btc, sig) {
-  const s = w?.bg?.series || {}, cm = w?.cm?.btc || [];
-  const lastCm = cm.filter((x) => x.mvrv && x.p).at(-1);
-  // Giá vốn toàn thị trường: lấy từ MVRV của Coin Metrics (mới tới hôm qua), không có thì dùng BGeometrics (trễ 7 ngày).
-  const real = lastCm ? lastCm.p / lastCm.mvrv : bpLast(s.real)?.[1];
-  const mvrv = btc && real ? btc / real : lastCm?.mvrv;
+  const s = w?.bg?.series || {};
+  const ms = mvrvState(w, btc);
+  // Giá vốn toàn thị trường: lấy từ MVRV của Coin Metrics (số mới nhất, thường là ngày hôm qua), không có thì dùng BGeometrics (trễ 7 ngày).
+  const real = ms ? ms.real : bpLast(s.real)?.[1];
+  const mvrv = btc && real ? btc / real : ms?.lastClose;
   const rows = [];
   const add = (p, name, tip, kind, date) => { if (p) rows.push({ p, name, tip, kind, date }); };
   if (real) {
@@ -79,7 +79,7 @@ function bigCost(w, btc, sig) {
   if (wm) add(wm.wma, 'Đường trung bình 200 tuần', 'Đáy 2015, 2018, 2020 quanh đường này; 2022 thủng sâu 34%. Đóng tuần lại trên đường này là dấu hiệu thị trường hồi phục', btc < wm.wma ? 'res' : 'sup');
   add(bpLast(s.tmm)?.[1], 'Giá vốn nhà đầu tư đang hoạt động (True Market Mean)', 'Ranh giới thị trường tăng / giảm: giá trên mức này là thị trường tăng', 'mid', bpLast(s.tmm)?.[0]);
   add(bpLast(s.sth)?.[1], 'Giá vốn tay mới (giữ dưới 155 ngày)', 'Giá hồi lên đây thì tay mới hết lỗ, hay bán hòa vốn: kháng cự mạnh trong xu hướng giảm', 'res', bpLast(s.sth)?.[0]);
-  add(real, 'Giá vốn toàn thị trường (Realized Price)', 'Giá về gần mức này thường là vùng đáy chu kỳ (2015, 2018, 2022), tay to hay gom', 'sup', lastCm?.d || bpLast(s.real)?.[0]);
+  add(real, 'Giá vốn toàn thị trường (Realized Price)', 'Giá về gần mức này thường là vùng đáy chu kỳ (2015, 2018, 2022), tay to hay gom', 'sup', ms?.day || bpLast(s.real)?.[0]);
   add(bpLast(s.lth)?.[1], 'Giá vốn tay lâu năm (giữ trên 155 ngày)', 'Hỗ trợ cuối cùng, rất hiếm khi thủng lâu', 'sup', bpLast(s.lth)?.[0]);
   if (!rows.length) return `<h2>💰 Giá vốn các nhóm</h2><p class="hint">Chưa có dữ liệu.</p>`;
   rows.sort((a, b) => b.p - a.p);
@@ -108,7 +108,7 @@ function bigCost(w, btc, sig) {
   const planTxt = plan ? `<p class="hint">Vùng mua BTC của bạn${manual ? '' : ' (tự cập nhật)'}: ${plan.levels.map(BP_FMT).join(' · ')}. So với giá vốn toàn thị trường ${BP_FMT(real)} và tay lâu năm ${BP_FMT(bpLast(s.lth)?.[1])}: các vùng mua nằm quanh nơi tay to hay gom.</p>` : '';
   return `<h2>💰 Giá vốn các nhóm <span class="muted small">(vùng chốt lời, kháng cự, hỗ trợ của tay to)</span></h2>
     ${zone}<div class="ewlist">${html}</div>${planTxt}
-    <p class="muted small">Giá vốn = giá BTC lúc mỗi đồng coin được chuyển lần cuối trên blockchain, tính trung bình theo nhóm. Tay mới, tay lâu năm, True Market Mean: BGeometrics (gói miễn phí, trễ khoảng 7 ngày). Giá vốn toàn thị trường và MVRV: Coin Metrics, mới tới hôm qua.</p>`;
+    <p class="muted small">Giá vốn = giá BTC lúc mỗi đồng coin được chuyển lần cuối trên blockchain, tính trung bình theo nhóm. Tay mới, tay lâu năm, True Market Mean: BGeometrics (gói miễn phí, trễ khoảng 7 ngày). Giá vốn toàn thị trường và MVRV: Coin Metrics${ms ? `, số liệu ngày ${bpDate(ms.day)}${mvLate(ms)}` : ''}.</p>`;
 }
 
 // ---------- MVRV qua các chu kỳ + cảnh báo ----------
@@ -125,13 +125,68 @@ const mvrvSellNote = (L) => L < 2 ? 'vùng chốt altcoin (alt thường đạt 
   : L < 2.5 ? 'vùng chốt lời mạnh (đỉnh 10/2025: 2.29–2.41): chốt mạnh BTC, alt nên chốt xong.'
   : 'mức tối đa của kế hoạch, đã vượt đỉnh MVRV 2025: chốt nốt.';
 
+// MVRV cao nhất ở mỗi đỉnh, thấp dần qua các chu kỳ (lấy từ bảng trên, bắt đầu từ đỉnh MVRV cao nhất lịch sử).
+const MVRV_PEAKS = (() => {
+  const out = [];
+  const i0 = MVRV_TOPS.reduce((b, t, i) => (t[3] > MVRV_TOPS[b][3] ? i : b), 0);
+  for (const t of MVRV_TOPS.slice(i0)) if (!out.length || t[3] < out[out.length - 1]) out.push(t[3]);
+  return out;
+})();
+
+// Chuỗi MVRV BTC theo ngày { d, p, mvrv }: Coin Metrics tải thẳng trên trình duyệt (hrLoad, đủ lịch sử từ 2011),
+// nối thêm các ngày mới hơn có trong data/whales.json (GitHub Actions mỗi giờ). Chưa tải được thì dùng whales.json.
+// rows.ath = true khi chuỗi có chứa đỉnh giá đóng cửa cao nhất lịch sử (mới tính được giai đoạn, đỉnh/đáy chu kỳ).
+const mvMemo = { src: null, rows: [] };
+function mvrvRows(w) {
+  const wr = (w?.cm?.btc || []).filter((x) => x.mvrv > 0 && x.p > 0);
+  if (hr.rows && mvMemo.src !== hr.rows) { mvMemo.src = hr.rows; mvMemo.rows = hr.rows.filter((x) => x.m > 0 && x.p > 0).map((x) => ({ d: x.d, p: x.p, mvrv: x.m })); }
+  const hrr = mvMemo.rows;
+  if (hrr.length) {
+    const tail = wr.filter((r) => r.d > hrr[hrr.length - 1].d);
+    const rows = tail.length ? hrr.concat(tail) : hrr;
+    rows.ath = true;
+    return rows;
+  }
+  const top = w?.cm?.top; // đỉnh lịch sử do build-data.mjs tìm
+  wr.ath = !!(top && wr.length && wr[0].d <= top.d);
+  return wr;
+}
+// Tải lại chuỗi Coin Metrics mỗi giờ khi trang mở lâu (số ngày mới có khoảng 9:00–10:30 sáng giờ VN), xong thì vẽ lại.
+function hrRefresh(cb) {
+  if (hr.p || Date.now() - hr.at < 3600e3 || Date.now() - (hr.tried || 0) < 10 * 60e3) return;
+  hr.tried = Date.now();
+  hrLoad().then(cb).catch(() => {});
+}
+
+// Đếm theo chu kỳ: mỗi chu kỳ tính từ một đỉnh giá đóng cửa cao nhất lịch sử tới đỉnh kế tiếp.
+// cur.below = số ngày MVRV đóng cửa dưới 1 từ đỉnh gần nhất (giống bot, dùng để tính giai đoạn), min = ngày MVRV thấp nhất.
+// past[].below = số ngày dưới 1 của chu kỳ trước, chỉ đếm tới lúc xác nhận đáy (giữ trên 1 suốt 30 ngày sau ≥ 30 ngày dưới 1),
+// nên các lần thủng ngắn sau đó (VD 3/2020) không bị cộng vào chu kỳ 2018.
+function mvrvCycles(rows) {
+  const past = [];
+  let top = null, below = 0, upto = 0, run = 0, done = false, min = null;
+  for (const r of rows) {
+    if (!top || r.p > top.p) { if (top && upto) past.push({ top, below: upto, min }); top = r; below = 0; upto = 0; run = 0; done = false; min = r; }
+    if (r.mvrv < 1) { below++; if (!done) upto++; run = 0; } else if (++run >= 30 && upto >= 30) done = true;
+    if (r.mvrv < min.mvrv) min = r;
+  }
+  return { past, cur: { top, below, min } };
+}
+
+// Số liệu Coin Metrics trễ bao lâu: số ngày hôm qua (giờ UTC) thường có lúc 02:00–03:30 UTC (9:00–10:30 sáng giờ VN).
+function mvLate(s) {
+  const yest = new Date(Date.now() - 864e5).toISOString().slice(0, 10);
+  const late = Math.round((Date.parse(yest) - Date.parse(s.day)) / 864e5);
+  return late >= 2 || (late === 1 && new Date().getUTCHours() >= 5) ? ` <b class="down">(Coin Metrics chưa có số mới, trễ ${late} ngày)</b>` : '';
+}
+
 // Giá vốn chung, MVRV hiện tại và cảnh báo (dùng cho cả tab Tay to và trang Tổng quan).
 function mvrvState(w, btc) {
-  const rows = (w?.cm?.btc || []).filter((x) => x.mvrv && x.p);
+  const rows = mvrvRows(w);
   if (!rows.length) return null;
   const last = rows[rows.length - 1], real = last.p / last.mvrv;
   const m = btc ? btc / real : last.mvrv;
-  // Phân kỳ (giống bot): giá đóng cửa hôm qua cao nhất 365 ngày, MVRV ≥ 2 nhưng thấp hơn đỉnh MVRV trước ít nhất 5%.
+  // Phân kỳ (giống bot): giá đóng cửa ngày mới nhất cao nhất 365 ngày, MVRV ≥ 2 nhưng thấp hơn đỉnh MVRV trước ít nhất 5%.
   let div = null;
   const prev = rows.slice(-366, -1);
   if (prev.length >= 200 && last.mvrv >= 2 && last.p > Math.max(...prev.map((r) => r.p))) {
@@ -145,33 +200,41 @@ function mvrvState(w, btc) {
   else if (m <= MVRV_BUY[1]) alert = { cls: 'up', icon: '🟢', text: `MVRV ${m.toFixed(2)}: giá thấp hơn giá vốn chung hơn 10%, vùng tay to gom mạnh (đáy 2020: 0.88, 2022: 0.75).` };
   else if (m <= MVRV_BUY[0]) alert = { cls: 'up', icon: '🟢', text: `MVRV ${m.toFixed(2)}: giá dưới giá vốn chung ${BP_FMT(real)}, đa số người giữ đang lỗ. Lịch sử là vùng tay to gom.` };
   // Giai đoạn kế hoạch MVRV (giống bot, theo giá đóng cửa ngày): 1 đỡ giá đầu · 2 thủng giá vốn · 3 vùng đáy · 4 xác nhận đáy.
-  const iTop = rows.reduce((b, r, i) => (r.p > rows[b].p ? i : b), 0);
-  const below = rows.slice(iTop).filter((r) => r.mvrv < 1).length;
-  const held = rows.slice(-30).every((r) => r.mvrv >= 1);
-  const stage = below >= 30 && held ? 4 : last.mvrv < 0.9 ? 3 : last.mvrv < 1 ? 2 : 1;
-  const cycMin = rows.slice(iTop).reduce((a, b) => (b.mvrv < a.mvrv ? b : a));
-  return { real, m, div, alert, day: last.d, stage, below, cycMin, lastClose: last.mvrv };
+  // Đã dưới 1 từ 30 ngày trở lên rồi quay lại trên 1 nhưng chưa giữ đủ 30 ngày: giai đoạn 4, đang chờ xác nhận.
+  // Chuỗi chưa chứa đỉnh lịch sử (chưa tải xong dữ liệu đầy đủ): chưa tính giai đoạn và đỉnh/đáy chu kỳ (stage = null).
+  const base = { real, m, div, alert, day: last.d, lastClose: last.mvrv, stage: null };
+  if (!rows.ath) return base;
+  const cy = mvrvCycles(rows), below = cy.cur.below;
+  let held = 0;
+  for (let i = rows.length - 1; i >= 0 && rows[i].mvrv >= 1; i--) held++;
+  const stage = below >= 30 && held >= 30 ? 4 : last.mvrv < 0.9 ? 3 : last.mvrv < 1 ? 2 : below >= 30 ? 4 : 1;
+  // Chu kỳ trước chỉ đếm được khi có đủ lịch sử (chuỗi tải thẳng từ 2011).
+  const past = rows[0].d <= '2011-01-31' ? cy.past : null;
+  return { ...base, stage, wait: stage === 4 && held < 30, held, below, top: cy.cur.top, cycMin: cy.cur.min, past };
 }
 
 const MVRV_STAGES = [
   ['Đỡ giá giai đoạn đầu', 'MVRV trên 1', 'Năm 2014 và 2018, vùng 1.1–1.3 đỡ giá nhiều lần (bật 20–80%) rồi vẫn thủng. Mua phần nhỏ, giữ phần lớn USDT.'],
   ['Thủng giá vốn', 'Nến ngày đóng dưới 1', 'Bắt đầu vùng tạo đáy (11/2018, 6/2022). Mua thêm từng phần.'],
   ['Vùng đáy lịch sử', 'Dưới 0.9', 'Đáy thật 2015, 2018, 2022 ở MVRV 0.56–0.75. Giá thường nằm vùng 0.8–1 khoảng 100–230 ngày: mua phần 3, 4, kiên nhẫn.'],
-  ['Xác nhận đáy', 'Quay lại và giữ trên 1 suốt 30 ngày', 'Giống 5/2019, 2/2023: thị trường tăng mới bắt đầu. Mua nốt phần còn lại.'],
+  ['Xác nhận đáy', 'Sau ít nhất 30 ngày dưới 1, quay lại và giữ trên 1 suốt 30 ngày', 'Giống 5/2019, 2/2023: thị trường tăng mới bắt đầu. Mua nốt phần còn lại.'],
 ];
 
 function mvrvPlan(s, btc) {
+  if (!s.stage) return '<h3 class="small">🧭 Kế hoạch theo MVRV</h3><p class="hint">Đang tải lịch sử MVRV để xác định giai đoạn…</p>';
   const steps = MVRV_STAGES.map(([name, cond, tip], i) => `<div class="mvstep ${i + 1 === s.stage ? 'on' : i + 1 < s.stage ? 'done' : ''}">
-    <b>${i + 1}. ${name}</b><small>${cond}</small><span>${tip}</span></div>`).join('');
+    <b>${i + 1}. ${name}</b><small>${cond}</small><span>${i === 3 && s.wait ? `<b>Đang chờ: đã giữ trên 1 được ${s.held}/30 ngày.</b> ` : ''}${tip}</span></div>`).join('');
   const manual = typeof ov !== 'undefined' ? ov.status?.btcBuy : null;
   const parts = manual ? `<p class="hint">Kế hoạch mua BTC của bạn theo MVRV: ${manual.levels.map((p, i) =>
     `phần ${i + 1} <b>${BP_FMT(p)}</b> (MVRV ${(p / s.real).toFixed(2)})`).join(' · ')}${manual.chase ? ` · nến tuần trên <b>${BP_FMT(manual.chase)}</b> thì mua nốt` : ''}.</p>`
     : typeof AP_BUY !== 'undefined' ? `<p class="hint">Kế hoạch mua BTC của bạn theo MVRV (tự dịch theo giá vốn chung mỗi ngày): ${AP_BUY.map((z, i) =>
     `phần ${i + 1} <b>${BP_FMT(s.real * z.m)}</b> (MVRV ${z.m})`).join(' · ')} · nến tuần đóng trên giá vốn chung <b>${BP_FMT(s.real)}</b> = xác nhận đáy.</p>` : '';
-  return `<h3 class="small">🧭 Kế hoạch theo MVRV · đang ở <b>giai đoạn ${s.stage}</b></h3>
+  const past = s.past?.length ? ` (các chu kỳ trước: ${s.past.map((c) => `${c.min.d.slice(0, 4)}: ${c.below}`).join(' · ')} ngày)` : '';
+  const early = s.stage === 1 && s.below ? ` Đã có ${s.below} ngày đóng cửa dưới 1 nhưng chưa đủ 30 ngày, nên quay lại trên 1 lúc này chưa tính là xác nhận đáy (vẫn ở giai đoạn 1).` : '';
+  return `<h3 class="small">🧭 Kế hoạch theo MVRV · đang ở <b>giai đoạn ${s.stage}${s.wait ? ' (chờ xác nhận)' : ''}</b></h3>
     <div class="mvsteps">${steps}</div>
-    <p class="hint">Chu kỳ này (từ đỉnh 10/2025): MVRV đóng cửa thấp nhất <b>${s.cycMin.mvrv.toFixed(2)}</b> ngày ${bpDate(s.cycMin.d)} ·
-      số ngày đóng cửa dưới 1: <b>${s.below}</b> (các chu kỳ trước: 133–304 ngày) · hôm qua đóng cửa MVRV <b>${s.lastClose.toFixed(2)}</b>.</p>${parts}`;
+    <p class="hint">Chu kỳ này (từ đỉnh ${bpDate(s.top.d)}/${s.top.d.slice(0, 4)}, giá đóng cửa ${BP_FMT(s.top.p)}): MVRV đóng cửa thấp nhất <b>${s.cycMin.mvrv.toFixed(2)}</b> ngày ${bpDate(s.cycMin.d)}/${s.cycMin.d.slice(0, 4)} ·
+      số ngày đóng cửa dưới 1: <b>${s.below}</b>${past} · nến ngày ${bpDate(s.day)} đóng cửa MVRV <b>${s.lastClose.toFixed(2)}</b>${mvLate(s)}.${early}</p>${parts}`;
 }
 
 function bigMvrv(w, btc) {
@@ -195,11 +258,11 @@ function bigMvrv(w, btc) {
         ${MVRV_BOTTOMS.map(([d, p, m]) => `<tr><td>${d}</td><td>${BP_FMT(p)}</td><td class="up"><b>${m.toFixed(2)}</b></td></tr>`).join('')}
         <tr class="mvnow"><td>Hiện tại</td><td>${BP_FMT(btc)}</td><td><b>${s.m.toFixed(2)}</b></td></tr>
         </tbody></table></div>
-        <p class="hint">Chu kỳ 2026 tới nay MVRV thấp nhất 1.10 (30/6, giá đóng cửa ngày $58,525), chưa xuống dưới 1.</p></div>
+        ${s.stage ? `<p class="hint">Chu kỳ này tới nay MVRV đóng cửa thấp nhất <b>${s.cycMin.mvrv.toFixed(2)}</b> (${bpDate(s.cycMin.d)}/${s.cycMin.d.slice(0, 4)}, giá đóng cửa ${BP_FMT(s.cycMin.p)}), ${s.below ? `đã có <b>${s.below} ngày</b> đóng cửa dưới 1` : 'chưa có ngày nào đóng cửa dưới 1'}.</p>` : ''}</div>
     </div>
-    <p class="hint">💡 <b>MVRV ở đỉnh thấp dần</b> qua mỗi chu kỳ (5.9 → 4.7 → 3.96 → 2.85 → 2.29): đừng chờ con số của chu kỳ trước.
+    <p class="hint">💡 <b>MVRV cao nhất ở mỗi đỉnh thấp dần</b> (${MVRV_PEAKS.map((v) => v.toFixed(2)).join(' → ')}): đừng chờ con số của chu kỳ trước.
       <b>Tay to chốt lời trước đỉnh giá</b>: MVRV thường cao nhất trước đỉnh giá vài tuần đến vài tháng, nên giá lập đỉnh mới mà MVRV thấp hơn là dấu hiệu họ đang xả dần.</p>
-    <p class="muted small">MVRV = giá BTC ÷ giá vốn trung bình của mọi người đang giữ (${BP_FMT(s.real)}, Coin Metrics ngày ${bpDate(s.day)}). Bảng tính theo giá đóng cửa ngày. Bot Telegram cũng báo khi chạm các vùng này và khi có phân kỳ.</p>`;
+    <p class="muted small">MVRV = giá BTC ÷ giá vốn trung bình của mọi người đang giữ (${BP_FMT(s.real)}, Coin Metrics ngày ${bpDate(s.day)}${mvLate(s)}). Bảng tính theo giá đóng cửa ngày. Bot Telegram cũng báo khi chạm các vùng này và khi có phân kỳ.</p>`;
 }
 
 // ---------- MVRV ETH (tham khảo phụ, BTC là chính) ----------
@@ -244,64 +307,106 @@ function bpWeekly() {
     .finally(() => { bpWk.p = null; });
   return bpWk.p;
 }
-const CYC_TOP = Date.parse('2025-10-06'), CYC_DAY = 864e5, CYC_MON = 30.44;
+const CYC_DAY = 864e5, CYC_MON = 30.44;
+const CYC_HALVING = '2024-04-20', CYC_NEXT = '2028-04-15'; // ngày halving 2028 là ước tính
+// Đỉnh và đáy chu kỳ hiện tại, tự tính từ giá đóng cửa ngày (Coin Metrics, cùng chuỗi với MVRV):
+// đỉnh = giá đóng cửa cao nhất từ halving 4/2024, đáy = giá đóng cửa thấp nhất sau đỉnh. Chưa tải xong dữ liệu thì trả về null.
+function cycNow() {
+  const w = bp.data?.whales || (typeof ov !== 'undefined' ? ov.whales : null);
+  const all = mvrvRows(w);
+  if (!all.ath) return null;
+  const rows = all.filter((r) => r.d >= CYC_HALVING);
+  if (!rows.length) return null;
+  const iTop = rows.reduce((b, r, i) => (r.p > rows[b].p ? i : b), 0);
+  const after = rows.slice(iTop + 1);
+  return { top: rows[iTop], low: after.length ? after.reduce((a, b) => (b.p < a.p ? b : a)) : null };
+}
 function wmaState(btc) {
   const k = bpWk.k;
   if (!k || k.length < 210) return null;
   const c = k.map((x) => x.c), n = c.length - 1;
   if (btc) c[n] = btc; // nến tuần hiện tại: dùng giá trực tiếp
   const w = (i) => c.slice(i - 199, i + 1).reduce((a, b) => a + b, 0) / 200;
-  let below = 0; // số nến tuần đã đóng dưới đường 200 tuần kể từ đỉnh 10/2025
-  for (let i = 199; i < n; i++) if (k[i].t >= CYC_TOP && c[i] < w(i)) below++;
+  const cn = cycNow(), t0 = cn ? Date.parse(cn.top.d) : Infinity;
+  let below = 0; // số nến tuần đã đóng dưới đường 200 tuần kể từ đỉnh chu kỳ
+  for (let i = 199; i < n; i++) if (k[i].t >= t0 && c[i] < w(i)) below++;
   return { wma: w(n), price: c[n], below };
 }
-// Mốc của các chu kỳ (giá đóng cửa ngày, Coin Metrics; đáy 2026 là giá thấp nhất trong ngày, chưa xác nhận).
+// Các chu kỳ trước (giá đóng cửa ngày, Coin Metrics). Chu kỳ hiện tại tự tính (cycNow).
 const CYCLES = [
   { n: '2012–2016', h: '2012-11-28', top: '2013-12-04', tp: 1135, bot: '2015-01-14', bp: 176, wm: -9, next: '2016-07-09' },
   { n: '2016–2020', h: '2016-07-09', top: '2017-12-16', tp: 19641, bot: '2018-12-15', bp: 3185, wm: 0, next: '2020-05-11' },
-  { n: '2020–2024', h: '2020-05-11', top: '2021-11-08', tp: 67542, bot: '2022-11-21', bp: 15778, wm: -34, next: '2024-04-20' },
-  { n: '2024–2028', h: '2024-04-20', top: '2025-10-06', tp: 124824, bot: '2026-11-21', bp: 55130, now: true, next: '2028-04-15' },
+  { n: '2020–2024', h: '2020-05-11', top: '2021-11-08', tp: 67542, bot: '2022-11-09', bp: 15758, wm: -34, next: '2024-04-20' },
 ];
 const cycMon = (a, b) => (Date.parse(b) - Date.parse(a)) / CYC_DAY / CYC_MON;
+// Đỉnh → đáy của các chu kỳ trước (tháng): nhịp thời gian để so với chu kỳ hiện tại.
+const CYC_LAGS = CYCLES.map((c) => cycMon(c.top, c.bot));
+const CYC_LAG = { lo: Math.min(...CYC_LAGS), hi: Math.max(...CYC_LAGS) };
+CYC_LAG.txt = `${CYC_LAG.lo.toFixed(1)}–${CYC_LAG.hi.toFixed(1)}`;
 // Tóm tắt dùng cho trang Tổng quan.
 function cycleState() {
-  return { fromTop: (Date.now() - CYC_TOP) / CYC_DAY / CYC_MON, toHalving: (Date.parse('2028-04-15') - Date.now()) / CYC_DAY / CYC_MON };
+  const cn = cycNow();
+  if (!cn) return null;
+  return { ...cn, fromTop: (Date.now() - Date.parse(cn.top.d)) / CYC_DAY / CYC_MON, toHalving: (Date.parse(CYC_NEXT) - Date.now()) / CYC_DAY / CYC_MON };
 }
 function bigCycle(btc) {
   const head = '<h2>⏳ Chu kỳ halving &amp; đường 200 tuần <span class="muted small">(đang ở đâu trong chu kỳ 4 năm)</span></h2>';
-  const cs = cycleState(), wm = wmaState(btc);
+  const cs = cycleState(), wm = wmaState(btc), ms = mvrvState(bp.data.whales, btc);
+  if (!cs) return head + '<p class="hint">Đang tải dữ liệu…</p>';
+  const top = cs.top;
+  // Đáy tạm: giá đóng cửa thấp nhất sau đỉnh; giá đang chạy thấp hơn thì dùng giá hiện tại (nến ngày chưa đóng).
+  const live = !!(btc && cs.low && btc < cs.low.p);
+  const low = cs.low ? (live ? { d: new Date().toISOString().slice(0, 10), p: btc } : cs.low) : null;
+  const kf = (p) => (p >= 1000 ? `${(p / 1000).toFixed(1)}K` : BP_FMT(p));
+  const dmy = (d) => `${bpDate(d)}/${d.slice(0, 4)}`;
+  const my = (d) => `${+d.slice(5, 7)}/${d.slice(0, 4)}`;
+  const addMon = (d, n) => { const x = new Date(d); x.setUTCMonth(x.getUTCMonth() + n); return x.toISOString().slice(0, 10); };
+  const zLo = Math.round(CYC_LAG.lo), zHi = Math.ceil(CYC_LAG.hi);
+  const z0 = addMon(top.d, zLo), z1 = addMon(top.d, zHi), r0 = addMon(CYC_NEXT, 12), r1 = addMon(CYC_NEXT, 18);
   // Thanh thời gian: halving 4/2024 → cuối 2029.
-  const t0 = Date.parse('2024-04-20'), t1 = Date.parse('2029-12-31');
+  hrRefresh(renderBig);
+  const t0 = Date.parse(CYC_HALVING), t1 = Date.parse('2029-12-31');
   const x = (d) => Math.min(100, Math.max(0, ((typeof d === 'number' ? d : Date.parse(d)) - t0) / (t1 - t0) * 100)).toFixed(1) + '%';
   const mk = (d, label, cl) => `<span class="cymk ${cl}" style="left:${x(d)}"><i></i><small>${label}</small></span>`;
   const years = [2025, 2026, 2027, 2028, 2029].map((y) => `<span class="cyyr" style="left:${x(`${y}-01-01`)}">${y}</span>`).join('');
   const bar = `<div class="cybar">
-      <span class="cyzone up" style="left:${x('2026-10-06')};width:calc(${x('2026-12-06')} - ${x('2026-10-06')})"></span>
-      <span class="cyzone down" style="left:${x('2029-04-15')};width:calc(${x('2029-10-15')} - ${x('2029-04-15')})"></span>
+      <span class="cyzone up" style="left:${x(z0)};width:calc(${x(z1)} - ${x(z0)})"></span>
+      <span class="cyzone down" style="left:${x(r0)};width:calc(${x(r1)} - ${x(r0)})"></span>
       ${years}
-      ${mk('2024-04-20', 'Halving 4/2024', 'first')}${mk('2025-10-06', 'Đỉnh 126K', 'down')}${mk('2026-11-21', 'Đáy? 55.1K', 'up')}
-      ${mk('2028-04-15', 'Halving ~4/2028', '')}${mk(Date.now(), 'Hôm nay', 'now')}
+      ${mk(CYC_HALVING, 'Halving 4/2024', 'first')}${mk(top.d, `Đỉnh ${kf(top.p)}`, 'down')}${low ? mk(low.d, `Đáy? ${kf(low.p)}`, 'up') : ''}
+      ${mk(CYC_NEXT, 'Halving ~4/2028', '')}${mk(Date.now(), 'Hôm nay', 'now')}
     </div>
-    <p class="cylegend small"><b class="muted">●</b> Halving 4/2024 · <b class="down">●</b> Đỉnh 126K (10/2025) · <b class="up">●</b> Đáy? 55.1K (11/2026) · <b>▮</b> Hôm nay · <b class="muted">●</b> Halving ~4/2028</p>
-    <p class="muted small">Xanh: khung đáy theo lịch sử (12–14 tháng sau đỉnh). Đỏ: khung đỉnh tiếp theo nếu chu kỳ 4 năm còn đúng (12–18 tháng sau halving, khoảng 4–10/2029).</p>`;
-  const rows = CYCLES.map((c) => `<tr class="${c.now ? 'mvnow' : ''}"><td>${c.n}</td>
+    <p class="cylegend small"><b class="muted">●</b> Halving 4/2024 · <b class="down">●</b> Đỉnh ${kf(top.p)} (${my(top.d)})${low ? ` · <b class="up">●</b> Đáy? ${kf(low.p)} (${my(low.d)})` : ''} · <b>▮</b> Hôm nay · <b class="muted">●</b> Halving ~4/2028</p>
+    <p class="muted small">Xanh: khung đáy theo lịch sử (${zLo}–${zHi} tháng sau đỉnh). Đỏ: khung đỉnh tiếp theo nếu chu kỳ 4 năm còn đúng (12–18 tháng sau halving, khoảng ${my(r0)}–${my(r1)}).</p>`;
+  const cur = { n: '2024–2028', h: CYC_HALVING, top: top.d, tp: top.p, bot: low?.d, bp: low?.p, now: true, next: CYC_NEXT };
+  const rows = [...CYCLES, cur].map((c) => `<tr class="${c.now ? 'mvnow' : ''}"><td>${c.n}</td>
       <td>${cycMon(c.h, c.top).toFixed(0)} tháng <small class="muted">${BP_FMT(c.tp)}</small></td>
-      <td>${cycMon(c.top, c.bot).toFixed(1)} tháng <small class="muted">${BP_FMT(c.bp)}${c.now ? ' (tạm)' : ''}</small></td>
+      <td>${c.bot ? `${cycMon(c.top, c.bot).toFixed(1)} tháng <small class="muted">${BP_FMT(c.bp)}${c.now ? ' (tạm)' : ''}</small>` : '—'}</td>
       <td>${c.now ? (wm ? `<b>${bpPct((wm.price / wm.wma - 1) * 100, 0)}</b> <small class="muted">hiện tại</small>` : '—') : `${c.wm > 0 ? '+' : c.wm < 0 ? '−' : ''}${Math.abs(c.wm)}%`}</td>
-      <td>${c.now ? `~${cycMon(c.bot, c.next).toFixed(0)} tháng <small class="muted">dự kiến</small>` : `${cycMon(c.bot, c.next).toFixed(0)} tháng`}</td></tr>`).join('');
+      <td>${c.now ? (c.bot ? `~${cycMon(c.bot, c.next).toFixed(0)} tháng <small class="muted">dự kiến</small>` : '—') : `${cycMon(c.bot, c.next).toFixed(0)} tháng`}</td></tr>`).join('');
   const wmLine = wm
     ? `<p class="verdictline ${wm.price < wm.wma ? 'up' : ''}">Đường 200 tuần: <b>${BP_FMT(wm.wma)}</b>. Giá ${wm.price < wm.wma ? 'đang <b>dưới</b>' : 'đang trên'} đường này ${bpPct((wm.price / wm.wma - 1) * 100)}${wm.below ? `, đã ${wm.below} nến tuần đóng dưới kể từ đỉnh` : ''}.
         ${wm.price < wm.wma ? 'Lịch sử: giá dưới đường 200 tuần là vùng gom dài hạn; đóng tuần trở lại trên đường này là dấu hiệu chu kỳ tăng mới.' : ''}</p>`
     : '<p class="hint">Đang tải nến tuần…</p>';
+  const lowMon = low ? cycMon(top.d, low.d) : 0;
+  const timing = !low ? '' : ` Đáy tạm của chu kỳ này <b>${BP_FMT(low.p)}</b> (${live ? 'giá đang chạy, nến ngày chưa đóng' : `giá đóng cửa ngày ${dmy(low.d)}`}) đến sau ${lowMon.toFixed(1)} tháng: ` +
+    (lowMon < zLo ? 'sớm hơn nhịp của 3 chu kỳ trước' : lowMon <= zHi ? '<b>khớp nhịp thời gian</b>' : 'muộn hơn nhịp của 3 chu kỳ trước') + '. Đáy có thể còn thấp hơn cho tới khi được xác nhận.';
+  const confirm = `Đáy chỉ coi là xác nhận khi có thêm: nến tuần đóng trên giá vốn chung${ms ? ` ${BP_FMT(ms.real)}` : ''}${wm ? ` hoặc trên đường 200 tuần ${BP_FMT(wm.wma)}` : ''}.`;
+  // Điều kiện MVRV giống thẻ "Kế hoạch theo MVRV": ít nhất 30 ngày dưới 1, rồi quay lại và giữ trên 1 suốt 30 ngày.
+  const mvTxt = !ms?.stage ? ''
+    : ms.stage === 4 && !ms.wait ? ` Theo MVRV: đã xác nhận (giữ trên 1 suốt 30 ngày sau ${ms.below} ngày dưới 1).`
+    : ms.wait ? ` Theo MVRV: đã quay lại trên 1 sau ${ms.below} ngày dưới 1, đang giữ được ${ms.held}/30 ngày.`
+    : ms.below >= 30 ? ` Theo MVRV: đã có ${ms.below} ngày đóng cửa dưới 1, cần quay lại và giữ trên 1 suốt 30 ngày.`
+    : ` Theo MVRV: cần ít nhất 30 ngày đóng cửa dưới 1 (chu kỳ này mới có ${ms.below}), rồi quay lại và giữ trên 1 suốt 30 ngày.`;
   return head + `
-    <p class="verdictline">Hôm nay là <b>tháng thứ ${cs.fromTop.toFixed(1)}</b> sau đỉnh 10/2025. Ba chu kỳ trước đáy đến sau 12–13.5 tháng, nên đáy 55.1K (21/11/2026) <b>khớp nhịp thời gian</b>. Còn khoảng ${cs.toHalving.toFixed(0)} tháng tới halving tiếp theo.</p>
+    <p class="verdictline">Hôm nay là <b>tháng thứ ${cs.fromTop.toFixed(1)}</b> sau đỉnh ${my(top.d)}. Ba chu kỳ trước đáy đến sau ${CYC_LAG.txt} tháng (khung ${zLo}–${zHi} tháng).${timing} Còn khoảng ${cs.toHalving.toFixed(0)} tháng tới halving tiếp theo.</p>
     ${wmLine}
     ${bar}
     <div class="tablewrap"><table>
       <thead><tr><th>Chu kỳ</th><th>Halving → đỉnh</th><th>Đỉnh → đáy</th><th>Đáy so với đường 200 tuần</th><th>Đáy → halving sau</th></tr></thead>
       <tbody>${rows}</tbody></table></div>
-    <p class="hint">💡 Nhịp thời gian rất đều, nhưng mỗi chu kỳ chỉ có 3–4 lần lặp lại nên đây là <b>xác suất, không phải chắc chắn</b>. Đáy chỉ coi là xác nhận khi có thêm: nến tuần đóng trên 66.1K hoặc trên đường 200 tuần. Nếu MVRV thủng xuống dưới 1 (chu kỳ này chưa xảy ra), cần thêm: quay lại và giữ trên 1 suốt 30 ngày.</p>
-    <p class="muted small">Đường 200 tuần: trung bình giá đóng cửa 200 nến tuần BTCUSDT trên Binance, nến tuần hiện tại dùng giá trực tiếp. Mốc đỉnh, đáy theo giá đóng cửa ngày (Coin Metrics), riêng đáy 2026 là giá thấp nhất trong ngày. Ngày halving 2028 là ước tính.</p>`;
+    <p class="hint">💡 Nhịp thời gian rất đều, nhưng mỗi chu kỳ chỉ có 3–4 lần lặp lại nên đây là <b>xác suất, không phải chắc chắn</b>. ${confirm}${mvTxt}</p>
+    <p class="muted small">Đường 200 tuần: trung bình giá đóng cửa 200 nến tuần BTCUSDT trên Binance, nến tuần hiện tại dùng giá trực tiếp. Mốc đỉnh, đáy theo giá đóng cửa ngày (Coin Metrics); đỉnh, đáy của chu kỳ này tự cập nhật mỗi ngày, giá đang chạy thấp hơn đáy cũ thì dùng giá hiện tại. Ngày halving 2028 là ước tính.</p>`;
 }
 
 // ---------- NATR + Williams %R (dựng lại theo ý tưởng chỉ báo "Celasor Normalized ATR with Williams %R") ----------

@@ -500,11 +500,24 @@ async function buildWhales(prev) {
     console.log(`whales BGeometrics: ${ok.length}/${Object.keys(BG_SERIES).length} chuỗi (${ok.map((k) => `${k} ${series[k].at(-1)?.[0]}`).join(', ')})`);
   } else console.log(`whales BGeometrics: dùng bản ${Math.round(bgAge / 3600e3)} giờ trước`);
 
-  // Coin Metrics: 400 ngày gần nhất cho BTC và ETH.
+  // Coin Metrics cho BTC và ETH: 400 ngày gần nhất (đủ kiểm tra phân kỳ giá/MVRV 365 ngày),
+  // lấy sớm hơn nếu đỉnh chu kỳ (giá đóng cửa cao nhất lịch sử) cũ hơn, để web đếm đúng số ngày MVRV dưới 1 từ đỉnh.
   try {
-    const start = new Date(now - 400 * 864e5).toISOString().slice(0, 10); // 400 ngày: đủ kiểm tra phân kỳ giá/MVRV 365 ngày
-    const d = await getJson(`${CM}?assets=btc,eth&metrics=FlowInExNtv,FlowOutExNtv,CapMVRVCur,PriceUSD&frequency=1d&start_time=${start}&page_size=1000`);
-    const cm = { at: now, btc: [], eth: [] };
+    let start = new Date(now - 400 * 864e5).toISOString().slice(0, 10), athTop = null;
+    try {
+      const all = await getJson(`${CM}?assets=btc&metrics=PriceUSD&frequency=1d&start_time=2010-07-18&page_size=10000`);
+      const top = (all.data || []).reduce((a, r) => (+r.PriceUSD > (a ? +a.PriceUSD : 0) ? r : a), null);
+      if (top) athTop = { d: top.time.slice(0, 10), p: +top.PriceUSD };
+      if (top && top.time.slice(0, 10) < start) start = top.time.slice(0, 10);
+    } catch (e) {
+      // Không tìm được đỉnh: giữ mốc bắt đầu của bản cũ (nếu sớm hơn) để không làm mất đoạn dữ liệu có đỉnh.
+      const p0 = prev?.cm?.btc?.[0]?.d;
+      if (p0 && p0 < start) start = p0;
+      console.error(`whales Coin Metrics (tìm đỉnh) lỗi: ${e.message}, lấy từ ${start}`);
+    }
+    const d = await getJson(`${CM}?assets=btc,eth&metrics=FlowInExNtv,FlowOutExNtv,CapMVRVCur,PriceUSD&frequency=1d&start_time=${start}&page_size=10000`);
+    // top: đỉnh giá đóng cửa cao nhất lịch sử, để web biết chuỗi đã chứa đỉnh chưa (lỗi thì giữ số của bản cũ).
+    const cm = { at: now, top: athTop || prev?.cm?.top || null, btc: [], eth: [] };
     for (const r of d.data || []) {
       cm[r.asset]?.push({ d: r.time.slice(0, 10), in: +r.FlowInExNtv || 0, out: +r.FlowOutExNtv || 0, mvrv: +r.CapMVRVCur || null, p: +r.PriceUSD || null });
     }
