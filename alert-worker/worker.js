@@ -1,9 +1,9 @@
 // Cloudflare Worker: mỗi phút quét lệnh lớn và báo về Telegram.
 // Việc quét chạy trong Durable Object ghim ở châu Á (Tokyo) nên Binance không chặn; OKX chỉ còn là dự phòng.
 // Một số coin quét thêm sàn phụ nơi coin đó giao dịch mạnh (EXTRA, VD: TIA trên Bybit).
-// Cấu hình trong wrangler.toml (COINS, EXTRA). Secrets: TELEGRAM_TOKEN, CHAT_ID.
+// Cấu hình trong wrangler.toml (COINS, EXTRA). Secrets: TELEGRAM_TOKEN, CHAT_ID, OWNER_CODE (link đánh dấu thiết bị của chủ, visit.js).
 
-import { DurableObject } from 'cloudflare:workers';
+import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
 import { recordDay, periodsEndingAt, periodSummary, cleanup } from './summary.js';
 import { pivotCheck } from './pivot.js';
 import { calendarReminder, calendarToday } from './calendar.js';
@@ -15,6 +15,7 @@ import { closeReports } from './report.js';
 import { hashCheck } from './hashribbons.js';
 import { btcAutoCheck, btcAutoStatus, BUY_ZONES } from './btcauto.js';
 import { altAutoCheck, altAutoStatus, parseAutoPlan } from './altauto.js';
+import { visitCheck } from './visit.js';
 
 // Binance chặn một số vùng của Cloudflare, nên thử lần lượt các host.
 const BINANCE_HOSTS = ['https://api-gcp.binance.com', 'https://api.binance.com', 'https://data-api.binance.vision'];
@@ -42,6 +43,11 @@ export class Scanner extends DurableObject {
       try { if (parseAutoPlan(this.env.PLAN)) status.plan = altAutoStatus(this.env.PLAN, await this.ctx.storage.get('altauto:v3')); } catch {}
       return Response.json({ updated: Date.now(), coins, days, status });
     }
+    // Báo thiết bị lạ mở website (gọi từ lớp Visit bên dưới, không mở ra Internet).
+    if (new URL(request.url).pathname === '/visit') {
+      const { body, geo } = await request.json();
+      return Response.json(await visitCheck({ storage: this.ctx.storage, env: this.env, body, geo, send: (t) => sendTelegram(this.env, t) }));
+    }
     const { scheduledTime } = await request.json();
     await check(this.env, scheduledTime, this.ctx.storage);
     return new Response('ok');
@@ -49,6 +55,15 @@ export class Scanner extends DurableObject {
 }
 
 const scanner = (env) => env.SCANNER.get(env.SCANNER.idFromName('main'), { locationHint: 'apac' });
+
+// Lối vào riêng cho trang Cloudflare Pages "dca-visit" (service binding, entrypoint = "Visit").
+// Không có địa chỉ công khai: chỉ worker/Pages cùng tài khoản được gắn binding mới gọi được.
+export class Visit extends WorkerEntrypoint {
+  async visit(body, geo) {
+    const res = await scanner(this.env).fetch('https://scanner/visit', { method: 'POST', body: JSON.stringify({ body, geo }) });
+    return res.json();
+  }
+}
 
 export default {
   async scheduled(event, env, ctx) {
