@@ -532,7 +532,8 @@ function bigNatr(btc) {
 // Sức mạnh đào (hashrate) trung bình 30 ngày so với 60 ngày (Coin Metrics, có từ 2011).
 //   Đường 30 ngày nằm dưới đường 60 ngày = thợ đào đầu hàng (tắt máy, bán BTC).
 //   Tín hiệu mua: đường 30 ngày cắt lên lại sau ít nhất 20 ngày đầu hàng.
-//   Bộ lọc: chỉ tin tín hiệu khi MVRV dưới 1.2 (kiểm tra 2011–2026: 6/6 lần có lãi sau 1 năm; không lọc thì 2025–2026 báo sai liên tục).
+//   Bộ lọc: chỉ tin tín hiệu khi MVRV dưới 1.2. Số liệu kiểm tra lịch sử trên thẻ tự tính từ dữ liệu mỗi lần tải
+//   (cùng công thức với hashTests/hashSum của bot, alert-worker/hashribbons.js).
 const HR_MIN_CAP = 20, HR_MVRV = 1.2;
 const hr = { at: 0, rows: null, p: null };
 function hrLoad() {
@@ -605,12 +606,18 @@ function bigHash() {
     const mn = Math.min(...r.slice(s.i, s.i + 365).map((y) => y.p));
     return { d: x.d, m: x.m, p: x.p, ret: f ? f.p / x.p - 1 : null, dd: mn / x.p - 1 };
   });
-  const sum = (list) => {
+  // Tóm tắt một nhóm: lãi sau 1 năm (lần đã đủ 1 năm), giá còn giảm thêm TB và tệ nhất (mọi lần).
+  const stat = (list) => {
     const done = list.filter((x) => x.ret != null), win = done.filter((x) => x.ret > 0).length;
     const avg = (a, k) => a.length ? a.reduce((s, x) => s + x[k], 0) / a.length * 100 : 0;
-    return `${win}/${done.length} lần có lãi sau 1 năm · lãi TB ${bpPct(avg(done, 'ret'), 0)} · giá còn giảm thêm TB ${bpPct(avg(list, 'dd'), 0)}`;
+    return { n: list.length, done: done.length, win, ret: avg(done, 'ret'), dd: avg(list, 'dd'), worst: Math.min(0, ...list.map((x) => x.dd)) * 100 };
   };
-  const good = res.filter((x) => x.m < HR_MVRV);
+  const sum = (s) => !s.n ? 'chưa có lần nào'
+    : `${s.done ? `${s.win}/${s.done} lần có lãi sau 1 năm · lãi TB ${bpPct(s.ret, 0)}` : `${s.n} lần, chưa lần nào đủ 1 năm`} · giá còn giảm thêm TB ${bpPct(s.dd, 0)}, tệ nhất ${bpPct(s.worst, 0)}`;
+  const good = res.filter((x) => x.m < HR_MVRV), bad = res.filter((x) => x.m >= HR_MVRV);
+  const gs = stat(good), bs = stat(bad);
+  const recentBad = bad.slice(-3).map((x) => `${x.d.slice(5, 7).replace(/^0/, '')}/${x.d.slice(0, 4)} (MVRV ${x.m.toFixed(2)}, giảm thêm ${bpPct(x.dd * 100, 0)})`).join(', ');
+  const y0 = r[0].d.slice(0, 4), y1 = last.d.slice(0, 4);
   const rows = good.map((x) => `<tr><td>${bpDate(x.d)}/${x.d.slice(0, 4)}</td><td>${x.m.toFixed(2)}</td><td>${BP_FMT(x.p)}</td>
       <td class="${x.ret == null ? '' : x.ret > 0 ? 'up' : 'down'}">${x.ret == null ? '<span class="muted">chưa đủ 1 năm</span>' : bpPct(x.ret * 100, 0)}</td><td class="down">${bpPct(x.dd * 100, 0)}</td></tr>`).join('');
   return head + `
@@ -621,9 +628,9 @@ function bigHash() {
     <div class="tablewrap"><table>
       <thead><tr><th>Tín hiệu (MVRV &lt; ${HR_MVRV})</th><th>MVRV</th><th>Giá</th><th>1 năm sau</th><th>Giảm thêm tối đa</th></tr></thead>
       <tbody>${rows}</tbody></table></div>
-    <p class="hint">💡 <b>Kiểm tra 2011–2026:</b> có lọc MVRV dưới ${HR_MVRV}: <b>${sum(good)}</b>.
-      Không lọc: ${sum(res)}, và các lần báo năm 2025–2026 (MVRV 1.5–2.3) đều sai, giá giảm thêm 33–51%.
-      Mẫu chỉ có vài lần nên không phải chắc chắn 100%; sau tín hiệu giá vẫn có thể giảm thêm 10–25%, nên tăng mức mua nhưng vẫn chia nhiều phần.</p>
+    <p class="hint">💡 <b>Kiểm tra ${y0}–${y1}</b> (tự tính lại mỗi lần tải): có lọc MVRV dưới ${HR_MVRV}: <b>${sum(gs)}</b>.
+      Các lần MVRV từ ${HR_MVRV} trở lên: ${sum(bs)}${recentBad ? `; gần nhất ${recentBad}` : ''}.
+      Mẫu chỉ có ${gs.n} lần nên không phải chắc chắn 100%; sau tín hiệu giá vẫn có thể giảm thêm (tệ nhất ${bpPct(gs.worst, 0)}), nên tăng mức mua nhưng vẫn chia nhiều phần.</p>
     <p class="muted small">Hash Ribbons: trung bình sức mạnh đào 30 ngày cắt lên lại trung bình 60 ngày sau ít nhất ${HR_MIN_CAP} ngày nằm dưới. Dữ liệu Coin Metrics, ngày mới nhất ${bpDate(last.d)}/${last.d.slice(0, 4)} (trễ khoảng 1 ngày).</p>`;
 }
 
