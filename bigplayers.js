@@ -414,18 +414,35 @@ function bigCycle(btc) {
 //   Williams %R(13): giá đóng cửa nằm đâu giữa đỉnh và đáy 13 nến (0 = sát đỉnh, −100 = sát đáy). Khớp đúng số của TradingView.
 //   NATR: ATR (EMA 9 của biên độ nến) đặt vào thang 20–80 theo vị trí giữa mức thấp nhất và cao nhất của L nến (80 = biến động cao nhất L nến).
 //   Công thức này dò ra từ số trên TradingView: khớp vệt xanh 5/2/2026 (ngày) và 29/10/2026 (H4), lệch vài điểm do dữ liệu từng sàn khác nhau.
+// H = số nến sau tín hiệu để tính lãi/lỗ khi kiểm tra lịch sử (≈ 90 ngày; H4 là 7 ngày).
+// Khung ngày tải toàn bộ lịch sử Binance (từ 8/2017, nhiều trang 1000 nến); H4 chỉ 1000 nến gần nhất.
+// Chỉ báo cần L + 13 nến mới tính được, nên mốc kiểm tra của mỗi khung là nến đầu tiên có chỉ báo (khung tháng từ khoảng 2023).
 const NW_TF = [
-  { k: '4h', name: 'H4', L: 100, lim: 400 },
-  { k: '1d', name: 'Ngày', L: 100, lim: 1000, main: true },
-  { k: '1w', name: 'Tuần', L: 100, lim: 400 },
-  { k: '1M', name: 'Tháng', L: 60, lim: 200 }, // Binance chỉ có từ 8/2017 nên khung tháng dùng 60 nến
+  { k: '4h', name: 'H4', L: 100, lim: 1000, H: 42, hTxt: '7 ngày' },
+  { k: '1d', name: 'Ngày', L: 100, all: true, main: true, H: 90, hTxt: '90 ngày' },
+  { k: '1w', name: 'Tuần', L: 100, lim: 1000, H: 13, hTxt: '13 tuần' },
+  { k: '1M', name: 'Tháng', L: 60, lim: 200, H: 3, hTxt: '3 tháng' }, // Binance chỉ có từ 8/2017 nên khung tháng dùng 60 nến
 ];
-const nw = { at: 0, data: null, p: null };
+const NW_FROM = Date.UTC(2017, 7, 1);
+const nw = { at: 0, data: null, st: null, p: null };
+async function nwKlines(tf) {
+  const url = 'https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=' + tf.k;
+  let k = [];
+  if (!tf.all) k = await getJson(`${url}&limit=${tf.lim}`);
+  else for (let t = NW_FROM, i = 0; i < 8; i++) {
+    const a = await getJson(`${url}&startTime=${t}&limit=1000`);
+    k = k.concat(a);
+    if (a.length < 1000) break;
+    t = a[a.length - 1][0] + 1;
+  }
+  return k.map((x) => ({ t: x[0], h: +x[2], l: +x[3], c: +x[4] }));
+}
 function nwLoad() {
   if (nw.data && Date.now() - nw.at < 10 * 60e3) return Promise.resolve(nw.data);
-  if (!nw.p) nw.p = Promise.all(NW_TF.map((tf) => getJson(`https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=${tf.k}&limit=${tf.lim}`)
-    .then((k) => nwCalc(k.map((x) => ({ t: x[0], h: +x[2], l: +x[3], c: +x[4] })), tf.L)).catch(() => null)))
-    .then((r) => { nw.data = r; nw.at = Date.now(); return r; })
+  if (!nw.p) nw.p = Promise.all(NW_TF.map((tf) => nwKlines(tf)
+    // Thống kê chỉ tính trên nến đã đóng (bỏ nến đang chạy), giống bot.
+    .then((b) => ({ r: nwCalc(b, tf.L), st: nwStats(b.slice(0, -1), tf.L, tf.H) })).catch(() => null)))
+    .then((x) => { nw.data = x.map((y) => y && y.r); nw.st = x.map((y) => y && y.st); nw.at = Date.now(); return nw.data; })
     .finally(() => { nw.p = null; });
   return nw.p;
 }
@@ -438,9 +455,35 @@ function nwCalc(b, L) {
     const w = atr.slice(i - L + 1, i + 1), lo = Math.min(...w), hi = Math.max(...w), pr = hi > lo ? 20 + 60 * (atr[i] - lo) / (hi - lo) : 50;
     const s = b.slice(i - 12, i + 1), hh = Math.max(...s.map((x) => x.h)), ll = Math.min(...s.map((x) => x.l));
     const wr = hh > ll ? ((hh - b[i].c) / (hh - ll)) * -100 : -50;
-    out.push({ t: b[i].t, c: b[i].c, pr, wr, sig: pr >= 79.9 && wr <= -80 });
+    out.push({ i, t: b[i].t, c: b[i].c, pr, wr, sig: pr >= 79.9 && wr <= -80 });
   }
   return out;
+}
+// Kiểm tra lịch sử (cùng công thức với nwStats của bot, alert-worker/report.js): mỗi chuỗi nến tín hiệu liền nhau tính là một lần.
+//   ret = lãi/lỗ sau H nến (giá đóng cửa), dd = giá còn giảm thêm tối đa (giá thấp nhất trong H nến sau đó).
+//   Chưa đủ H nến: done = false, ret tính tới giá mới nhất (now hoặc giá đóng nến cuối).
+function nwStats(bars, L, H, now) {
+  const r = nwCalc(bars, L), list = [];
+  r.forEach((x, k) => {
+    if (!x.sig || r[k - 1]?.sig) return;
+    const done = x.i + H < bars.length, end = Math.min(x.i + H, bars.length - 1);
+    let lo = x.c;
+    for (let j = x.i + 1; j <= end; j++) lo = Math.min(lo, bars[j].l);
+    const p = done ? bars[x.i + H].c : now || bars[bars.length - 1].c;
+    list.push({ t: x.t, c: x.c, done, ret: (p / x.c - 1) * 100, dd: (lo / x.c - 1) * 100 });
+  });
+  const fin = list.filter((x) => x.done);
+  const avg = (a, k) => (a.length ? a.reduce((t, x) => t + x[k], 0) / a.length : 0);
+  return { list, from: (r[0] || bars[0])?.t, n: list.length, done: fin.length, win: fin.filter((x) => x.ret > 0).length,
+    avgRet: avg(fin, 'ret'), avgDd: avg(fin, 'dd'), worstDd: Math.min(0, ...fin.map((x) => x.dd)) };
+}
+// Một dòng tóm tắt thống kê của một khung.
+function nwSum(st, tf) {
+  if (!st) return '<span class="muted">không tải được</span>';
+  if (!st.n) return '<span class="muted">chưa có tín hiệu</span>';
+  const open = st.n - st.done;
+  return (st.done ? `<b>${st.win}/${st.done}</b> lần lãi sau ${tf.hTxt} · TB ${bpPct(st.avgRet, 0)}` : `${st.n} lần, chưa lần nào đủ ${tf.hTxt}`) +
+    (open && st.done ? ` · ${open} lần đang chờ` : '');
 }
 const nwState = (r) => r.sig ? ['up', '🟢 Tín hiệu đáy: biến động cao + giá sát đáy'] : r.wr <= -80 ? ['up', '🟠 Quá bán: giá sát đáy 13 nến'] : r.wr >= -20 ? ['down', 'Giá sát đỉnh 13 nến'] : ['', '⚪ Trung lập'];
 // Tín hiệu gần nhất (gộp các nến tín hiệu liền nhau thành một lần).
@@ -451,22 +494,37 @@ function bigNatr(btc) {
   if (!nw.data) return head + '<p class="hint">Đang tải nến từ Binance…</p>';
   const rows = NW_TF.map((tf, i) => {
     const r = nw.data[i];
-    if (!r?.length) return `<tr><td>${tf.name}</td><td colspan="4" class="muted">Không tải được</td></tr>`;
+    if (!r?.length) return `<tr><td>${tf.name}</td><td colspan="5" class="muted">Không tải được</td></tr>`;
     const now = r[r.length - 1], [cl, txt] = nwState(now), ls = nwLastSig(r);
     return `<tr class="${tf.main ? 'mvnow' : ''}"><td><b>${tf.name}</b>${tf.main ? ' <small class="muted">khung chính</small>' : ''}</td>
       <td class="${now.pr >= 79.9 ? 'up' : ''}"><b>${now.pr.toFixed(0)}</b></td><td class="${now.wr <= -80 ? 'up' : now.wr >= -20 ? 'down' : ''}"><b>${now.wr.toFixed(1)}</b></td>
       <td class="${cl}">${txt}</td>
-      <td class="small">${ls ? `${nwDate(ls.t)} · ${BP_FMT(ls.c)}${btc ? ` <span class="${btc >= ls.c ? 'up' : 'down'}">(nay ${bpPct((btc / ls.c - 1) * 100, 0)})</span>` : ''}` : '<span class="muted">chưa có trong dữ liệu</span>'}</td></tr>`;
+      <td class="small">${ls ? `${nwDate(ls.t)} · ${BP_FMT(ls.c)}${btc ? ` <span class="${btc >= ls.c ? 'up' : 'down'}">(nay ${bpPct((btc / ls.c - 1) * 100, 0)})</span>` : ''}` : '<span class="muted">chưa có trong dữ liệu</span>'}</td>
+      <td class="small">${nwSum(nw.st?.[i], tf)}</td></tr>`;
   }).join('');
+  // Bảng chi tiết khung ngày (khung chính): giá sau 90 ngày, hoặc giá hiện tại nếu chưa đủ 90 ngày.
+  const di = NW_TF.findIndex((tf) => tf.main), dtf = NW_TF[di], ds = nw.st?.[di];
+  const dList = ds ? ds.list.map((x) => (x.done || !btc ? x : { ...x, ret: (btc / x.c - 1) * 100 })) : [];
+  const dRows = dList.map((x) => `<tr><td>${nwDate(x.t)}</td><td>${BP_FMT(x.c)}</td>
+      <td class="${x.ret > 0 ? 'up' : 'down'}">${bpPct(x.ret, 0)}${x.done ? '' : ' <span class="muted small">(tới nay, chưa đủ ' + dtf.hTxt + ')</span>'}</td>
+      <td class="down">${bpPct(x.dd, 0)}${x.done ? '' : ' <span class="muted small">(tới nay)</span>'}</td></tr>`).join('');
+  const open = dList.filter((x) => !x.done);
+  const dNote = !ds ? '' : !ds.n ? `Khung ngày chưa có tín hiệu nào từ ${nwDate(ds.from)}.`
+    : `<b>Khung ngày</b> (từ ${nwDate(ds.from)}): ${ds.n} lần tín hiệu` +
+      (ds.done ? `, <b>${ds.win}/${ds.done}</b> lần đã đủ ${dtf.hTxt} có lãi (trung bình ${bpPct(ds.avgRet, 0)}), giá còn giảm thêm trung bình ${bpPct(ds.avgDd, 0)}, tệ nhất ${bpPct(ds.worstDd, 0)}` : '') +
+      (open.length ? `. ${open.length} lần chưa đủ ${dtf.hTxt}: ${open.map((x) => `${nwDate(x.t)} ${bpPct(x.ret, 0)}`).join(', ')} so với giá hiện tại` : '') + '.';
+  const others = NW_TF.map((tf, i) => (tf.main || !nw.st?.[i] ? '' : `${tf.name}: ${nwSum(nw.st[i], tf)} (từ ${nwDate(nw.st[i].from)})`)).filter(Boolean).join(' · ');
   return head + `
     <p class="hint">Vệt <b class="up">xanh lá</b> trên TradingView = <b>cả 2 điều kiện cùng lúc</b>: biến động cao nhất 100 nến (NATR chạm 80, thường là lúc bán tháo hoảng loạn) và giá đóng sát đáy 13 nến (%R ≤ −80). Đoạn đỏ chỉ là %R ≤ −80 (quá bán).</p>
     <div class="tablewrap"><table>
-      <thead><tr><th>Khung</th><th>NATR (20–80)</th><th>Williams %R</th><th>Trạng thái</th><th>Tín hiệu đáy gần nhất</th></tr></thead>
+      <thead><tr><th>Khung</th><th>NATR (20–80)</th><th>Williams %R</th><th>Trạng thái</th><th>Tín hiệu đáy gần nhất</th><th>Kiểm tra lịch sử</th></tr></thead>
       <tbody>${rows}</tbody></table></div>
-    <p class="hint">💡 <b>Kiểm tra trên lịch sử</b> (Binance 8/2017–11/2026, bản dựng lại này):
-      <b>khung ngày hiệu quả nhất</b>: chỉ 6 lần tín hiệu (11/2018, 3/2020 Covid, 11/2022 FTX, 3/2024, 2/2026, 15/11/2026), cả 5 lần đã đủ 90 ngày đều có lãi (trung bình +38%), nhưng sau tín hiệu giá có thể giảm thêm 5–20% nên vẫn mua từng phần.
-      Khung H4 nhiều tín hiệu nhưng chỉ đúng khoảng 50/50. Khung tuần chỉ 3 lần. Khung tháng: %R dưới −80 trùng vùng đáy chu kỳ (2015, 2018, 2022).
-      Tín hiệu đáng tin hơn khi các chỉ báo lớn cùng báo rẻ (MVRV gần 1, giá dưới đường 200 tuần).</p>
+    ${dRows ? `<div class="tablewrap"><table>
+      <thead><tr><th>Tín hiệu đáy khung ngày</th><th>Giá đóng cửa</th><th>Sau ${dtf.hTxt}</th><th>Giảm thêm tối đa</th></tr></thead>
+      <tbody>${dRows}</tbody></table></div>` : ''}
+    <p class="hint">💡 <b>Kiểm tra trên lịch sử</b> (tự tính lại mỗi lần tải, bản dựng lại này, chỉ nến đã đóng): ${dNote}
+      Các khung khác: ${others}.
+      Sau tín hiệu giá vẫn có thể giảm thêm nên mua từng phần. Tín hiệu đáng tin hơn khi các chỉ báo lớn cùng báo rẻ (MVRV gần hoặc dưới 1, Hash Ribbons cắt lên).</p>
     <p class="muted small">Nến đang chạy nên số thay đổi đến khi nến đóng (nến ngày đóng 7:00 sáng giờ VN). Williams %R khớp TradingView. NATR so với 100 nến gần nhất (khung tháng 60 nến), dò công thức từ số trên TradingView vì tác giả không công khai code: có thể lệch vài điểm, và mỗi sàn có thể có hoặc không có vệt xanh khi NATR sát mức 80. Dữ liệu BTCUSDT Binance.</p>`;
 }
 

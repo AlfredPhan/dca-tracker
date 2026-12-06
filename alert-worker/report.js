@@ -48,9 +48,28 @@ export function nwCalc(b, L) {
     const w = atr.slice(i - L + 1, i + 1), lo = Math.min(...w), hi = Math.max(...w), pr = hi > lo ? 20 + 60 * (atr[i] - lo) / (hi - lo) : 50;
     const s = b.slice(i - 12, i + 1), hh = Math.max(...s.map((x) => x.h)), ll = Math.min(...s.map((x) => x.l));
     const wr = hh > ll ? ((hh - b[i].c) / (hh - ll)) * -100 : -50;
-    out.push({ t: b[i].t, c: b[i].c, pr, wr, sig: pr >= 79.9 && wr <= -80 });
+    out.push({ i, t: b[i].t, c: b[i].c, pr, wr, sig: pr >= 79.9 && wr <= -80 });
   }
   return out;
+}
+
+// Thống kê tín hiệu đáy trên các nến đã đóng (cùng công thức với nwStats trên web): mỗi chuỗi nến tín hiệu liền nhau tính là một lần.
+//   ret = lãi/lỗ sau H nến (giá đóng cửa), dd = giá còn giảm thêm tối đa (giá thấp nhất trong H nến sau đó).
+//   Chưa đủ H nến: done = false, ret tính tới giá mới nhất (now hoặc giá đóng nến cuối).
+export function nwStats(bars, L, H, now) {
+  const r = nwCalc(bars, L), list = [];
+  r.forEach((x, k) => {
+    if (!x.sig || r[k - 1]?.sig) return;
+    const done = x.i + H < bars.length, end = Math.min(x.i + H, bars.length - 1);
+    let lo = x.c;
+    for (let j = x.i + 1; j <= end; j++) lo = Math.min(lo, bars[j].l);
+    const p = done ? bars[x.i + H].c : now || bars[bars.length - 1].c;
+    list.push({ t: x.t, c: x.c, done, ret: (p / x.c - 1) * 100, dd: (lo / x.c - 1) * 100 });
+  });
+  const fin = list.filter((x) => x.done);
+  const avg = (a, k) => (a.length ? a.reduce((t, x) => t + x[k], 0) / a.length : 0);
+  return { list, from: (r[0] || bars[0])?.t, n: list.length, done: fin.length, win: fin.filter((x) => x.ret > 0).length,
+    avgRet: avg(fin, 'ret'), avgDd: avg(fin, 'dd'), worstDd: Math.min(0, ...fin.map((x) => x.dd)) };
 }
 const lastSig = (r) => { for (let i = r.length - 1; i >= 0; i--) if (r[i].sig) { while (i > 0 && r[i - 1].sig) i--; return r[i]; } return null; };
 
@@ -198,13 +217,25 @@ async function yearReport(B, months, days) {
 }
 
 // Tin báo khi Celasor khung ngày vừa bật tín hiệu đáy (nến vừa đóng có tín hiệu, nến trước thì không).
-function dailySignal(days) {
+// Thống kê lịch sử tự tính từ toàn bộ nến ngày Binance (loadAll, từ 8/2017), giống thẻ trên web; lỗi thì dùng 1000 ngày đã có.
+async function dailySignal(days, loadAll) {
   const r = nwCalc(days, 100);
   const a = r[r.length - 1], b = r[r.length - 2];
   if (!a?.sig || b?.sig) return null;
+  let all = days;
+  try { all = await loadAll(); } catch { /* giữ 1000 ngày */ }
+  const st = nwStats(all, 100, 90);
+  const sp = (v) => `${v >= 0 ? '+' : ''}${v.toFixed(0)}%`;
+  const open = st.list.filter((x) => !x.done && x.t !== a.t);
+  const hist = st.done
+    ? `<b>${st.win}/${st.done}</b> lần trước đã đủ 90 ngày có lãi (trung bình ${sp(st.avgRet)}), giá còn giảm thêm trung bình ${sp(st.avgDd)}, tệ nhất ${sp(st.worstDd)}`
+    : 'chưa có lần nào đủ 90 ngày';
   return [`📶 <b>Celasor ngày: TÍN HIỆU ĐÁY</b>`,
     `Nến ngày ${dmy(a.t)} đóng ${fmt(a.c)}: NATR ${a.pr.toFixed(0)} (biến động cao nhất 100 ngày) · %R ${a.wr.toFixed(0)} (giá sát đáy 13 ngày).`,
-    `Kiểm tra lịch sử khung ngày: 5/5 lần trước có lãi sau 90 ngày (trung bình +38%), nhưng giá có thể còn giảm thêm vài ngày. Mua từng phần, không dồn hết.`];
+    `Kiểm tra lịch sử khung ngày (Binance, từ ${dmy(st.from)}): ${hist}.` +
+      (open.length ? `
+Các lần chưa đủ 90 ngày: ${open.map((x) => `${dmy(x.t)} ${sp(x.ret)}`).join(', ')} tới nay.` : ''),
+    `Giá có thể còn giảm thêm. Mua từng phần, không dồn hết.`];
 }
 
 // Gọi mỗi phút; chỉ chạy lúc 00:02 UTC (7:02 VN). Trả về danh sách tin cần gửi.
@@ -219,7 +250,17 @@ export async function closeReports({ getJson, host, end, site }) {
   const months = isMonth ? await k('1M', 200) : null;
 
   const reports = [];
-  const sig = dailySignal(days);
+  const allDays = async () => {
+    let out = [], t = Date.UTC(2017, 7, 1);
+    for (let i = 0; i < 8; i++) {
+      const a = await getJson(`${host}/api/v3/klines?symbol=BTCUSDT&interval=1d&startTime=${t}&endTime=${B - 1}&limit=1000`);
+      out = out.concat(a.map(bar));
+      if (a.length < 1000) break;
+      t = a[a.length - 1][0] + 1;
+    }
+    return out;
+  };
+  const sig = await dailySignal(days, allDays);
   if (sig) reports.push(sig);
   const safe = async (name, fn) => { try { reports.push(await fn()); } catch (e) { reports.push([`⚠️ Không tạo được báo cáo nến ${name}: ${e.message}`]); } };
   if (isWeek) await safe('tuần', () => weekReport(B, weeks, days));
