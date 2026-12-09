@@ -140,7 +140,7 @@ export async function pivotCheck({ storage, getJson, host, coins, end, frames, n
       const name = c === 'XAU' ? '🥇 Vàng' : c;
       lines.push({
         order: 'yqmwd'.indexOf(h.frame),
-        text: `${h.dir === 'down' ? '🔻' : '🔺'} <b>${name}</b> ${h.dir === 'down' ? 'giảm' : 'tăng'} chạm <b>${h.name} ${FRAME_NAME[h.frame]}</b> ${fmt(h.value)} · giá ${fmt(r.last)}`,
+        text: `${h.dir === 'down' ? '🔻' : '🟢⬆️'} <b>${name}</b> ${h.dir === 'down' ? 'giảm' : 'tăng'} chạm <b>${h.name} ${FRAME_NAME[h.frame]}</b> ${fmt(h.value)} · giá ${fmt(r.last)}`,
       });
     }
   }
