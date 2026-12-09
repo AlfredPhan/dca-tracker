@@ -51,12 +51,16 @@ const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&
 function sorted(list) {
   return [...list].sort((a, b) => (a.date || '').localeCompare(b.date || '') || a.created - b.created);
 }
+// Bụi sau lệnh bán (sàn làm tròn số lượng nên luôn sót lại một ít): phần còn lại dưới 1% số đã mua của vị thế
+// và trị giá dưới $1 thì coi như đã bán hết; vốn của phần bụi tính vào lãi/lỗ đã chốt (bụi gần như không còn giá trị).
+const DUST_PART = 0.01, DUST_USD = 1;
 function computeHoldings() {
   const map = {};
   for (const t of sorted(txs)) {
-    const h = map[t.coin] ||= { coin: t.coin, qty: 0, cost: 0, realized: 0, invested: 0 };
+    const h = map[t.coin] ||= { coin: t.coin, qty: 0, cost: 0, realized: 0, invested: 0, bought: 0 };
     if (t.side === 'buy') {
       h.qty += t.qty;
+      h.bought += t.qty;
       h.cost += t.qty * t.price;
       h.invested += t.qty * t.price;
     } else {
@@ -65,8 +69,10 @@ function computeHoldings() {
       h.realized += q * (t.price - avg);
       h.cost -= q * avg;
       h.qty -= q;
+      const px = prices[t.coin];
+      if (h.qty > 0 && h.qty < h.bought * DUST_PART && (px == null || h.qty * px < DUST_USD)) { h.realized -= h.cost; h.qty = 0; h.cost = 0; }
     }
-    if (h.qty < 1e-12) { h.qty = 0; h.cost = 0; }
+    if (h.qty < 1e-12) { h.qty = 0; h.cost = 0; h.bought = 0; }
   }
   return Object.values(map).map((h) => {
     const price = prices[h.coin];
