@@ -13,7 +13,6 @@ const UA = { 'user-agent': 'Mozilla/5.0 (dca-tracker data builder)', accept: 'ap
 // Token on-chain cần theo dõi. Chỉ Ethereum vì Blockscout Ethereum có nhãn ví sàn đầy đủ.
 const ONCHAIN = {
   LDO: { chain: 'Ethereum', host: 'eth.blockscout.com', token: '0x5A98FcBEA516Cf06857215779Fd812CA3beF1B32' },
-  FET: { chain: 'Ethereum', host: 'eth.blockscout.com', token: '0xaea46A60368A7bD060eec7DF8CBa43b7EF41Ad85' },
 };
 const MAX_PAGES = 80; // 50 giao dịch/trang
 const DAY = 86400;

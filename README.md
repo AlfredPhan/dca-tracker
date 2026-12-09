@@ -33,7 +33,7 @@ Link mở thẳng một coin ở tab cá voi: `.../dca-tracker/#whale=ARB`.
 
 ## Bot cảnh báo Telegram (`alert-worker/`)
 Cloudflare Worker chạy mỗi phút, quét lệnh lớn của các coin trong `COINS` (file `alert-worker/wrangler.toml`) và nhắn Telegram.
-Nguồn chính là Binance, nếu Binance chặn thì dùng OKX. `EXTRA` cho phép quét thêm sàn phụ cho từng coin (hiện tại TIA trên Bybit, FET trên Coinbase). Secrets `TELEGRAM_TOKEN`, `CHAT_ID` đặt trong dashboard Cloudflare.
+Nguồn chính là Binance, nếu Binance chặn thì dùng OKX. `EXTRA` cho phép quét thêm sàn phụ cho từng coin (hiện tại TIA trên Bybit). Secrets `TELEGRAM_TOKEN`, `CHAT_ID` đặt trong dashboard Cloudflare.
 
 Tin nhắn 8:00 sáng kèm lịch unlock trong 3 ngày tới của các coin trong `COINS`.
 

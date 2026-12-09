@@ -84,6 +84,22 @@ export async function cleanup(storage, end) {
   if (days.size) await storage.delete([...days.keys()].slice(0, 128));
 }
 
+// Xóa số liệu của coin không còn theo dõi (không có trong keep) khỏi mọi bản ghi ngày.
+export async function pruneCoins(storage, keep) {
+  if (!keep.size) return 0;
+  const days = await storage.list({ prefix: 'day:' });
+  const put = {};
+  for (const [k, d] of days) {
+    const gone = Object.keys(d.coins || {}).filter((c) => !keep.has(c));
+    if (!gone.length) continue;
+    for (const c of gone) delete d.coins[c];
+    put[k] = d;
+  }
+  const keys = Object.keys(put);
+  for (let i = 0; i < keys.length; i += 128) await storage.put(Object.fromEntries(keys.slice(i, i + 128).map((k) => [k, put[k]])));
+  return keys.length;
+}
+
 // priceChange(coin, period) trả về % thay đổi giá trong nến hoặc null.
 export async function periodSummary(storage, coins, p, priceChange) {
   const d = await aggregate(storage, p.from, p.to);

@@ -21,9 +21,9 @@ crons = ["* * * * *"] # chạy mỗi phút
 
 [vars]
 # Coin:ngưỡng (USDT), cách nhau bằng dấu phẩy. Sửa xong chạy lại: npx wrangler deploy
-COINS ="BTC:500000,ETH:500000,ARB:10000,APT:10000,FET:10000,OP:10000,TIA:10000,LDO:10000"
+COINS ="BTC:500000,ETH:500000,ARB:10000,APT:10000,OP:10000,TIA:10000,LDO:10000"
 # Quét thêm sàn phụ cho coin giao dịch mạnh ở sàn khác (bybit, coinbase, okx). Ngưỡng lấy theo COINS.
-EXTRA = "TIA:bybit,FET:coinbase"
+EXTRA = "TIA:bybit"
 # Báo khi giá chạm mức Pivot. Khung: d=ngày, w=tuần, m=tháng, q=quý, y=năm (bỏ "d" nếu thấy báo quá nhiều).
 PIVOT_FRAMES = "d,w,m,q,y"
 PIVOT_LEVELS = "R3,R2,R1,P,S1,S2,S3"
@@ -40,8 +40,7 @@ ELLIOTT_BTC = "auto"
 #   keep = coin giữ, mua DCA từng phần nhỏ ở các vùng; mức cắt = nến tuần đóng dưới thì cắt chuyển BTC.
 #   Bán xong coin nào thì xóa coin đó khỏi danh sách rồi chạy lại: npx wrangler deploy
 # "auto:COIN:sell|keep,..." = mức tự động theo Pivot tháng, tự tính lại đầu mỗi tháng và đi theo giá (xem altauto.js).
-#   Bản đặt tay cũ: "APT:sell:0.41,0.46:0.325;OP:sell:0.078,0.085:0.062;FET:sell:0.118,0.132:0.1005;LDO:keep:0.21,0.19,0.175:0.155;ARB:keep:0.1,0.09,0.083:0.0705;TIA:keep:0.3,0.27,0.245:0.22"
-#   FET đã bán (5/12/2026) nên bỏ khỏi danh sách.
+#   Bản đặt tay cũ: "APT:sell:0.41,0.46:0.325;OP:sell:0.078,0.085:0.062;LDO:keep:0.21,0.19,0.175:0.155;ARB:keep:0.1,0.09,0.083:0.0705;TIA:keep:0.3,0.27,0.245:0.22"
 PLAN = "auto:APT:sell,OP:sell,LDO:keep,ARB:keep,TIA:keep"
 # Kế hoạch mua BTC từng phần bằng USDT bán altcoin: "vùng1,vùng2,vùng3:mức_xác_nhận". Đặt "0" để tắt.
 #   Chạm vùng nào nhắc mua phần đó; nến tuần đóng trên mức xác nhận (đáy sóng C có thể đã xong) thì nhắc mua nốt.
